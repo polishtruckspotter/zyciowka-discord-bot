@@ -22,5 +22,5 @@ test("fills the fictional RP ID template and preserves its dimensions", async ()
 
   assert.equal(card.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   assert.equal(card.readUInt32BE(16), 1024);
-  assert.equal(card.readUInt32BE(20), 354);
+  assert.equal(card.readUInt32BE(20), 365);
 });

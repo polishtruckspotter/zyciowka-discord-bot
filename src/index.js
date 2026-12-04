@@ -52,6 +52,8 @@ const waitingRoomPingCooldownMs = 30 * 1000;
 const waitingRoomPingCooldowns = new Map();
 const botMentionConversationContexts = new Map();
 const botMentionConversationHistories = new Map();
+const pendingBotReplies = new Map();
+const botReplyWaitMs = 1200;
 const ticketAssistantCooldowns = new Map();
 const ticketAdminPings = new Map();
 const ticketHandoffInProgress = new Set();
@@ -6861,6 +6863,14 @@ client.on("messageCreate", async (message) => {
     return;
   }
   if (shouldBotReply) {
+    // Let a short burst of messages settle so the AI can answer them together.
+    // Only the newest trigger for this user in this channel should generate a reply.
+    const replyKey = `${message.channelId}:${message.author.id}`;
+    pendingBotReplies.set(replyKey, message.id);
+    await new Promise((resolve) => setTimeout(resolve, botReplyWaitMs));
+    if (pendingBotReplies.get(replyKey) !== message.id) return;
+    pendingBotReplies.delete(replyKey);
+
     if (shouldAutoHelpInTicket && !botWasMentioned && !isReplyToBot) {
       ticketAssistantCooldowns.set(message.channelId, Date.now());
       if (ticketAssistantCooldowns.size > 1000) {
@@ -6886,9 +6896,24 @@ client.on("messageCreate", async (message) => {
         .map((channel) => `${channel.name}: <#${channel.id}>`)
         .join("\n")
       : "";
+    let userPrompt = getBotMentionPromptText(message) || "(oznaczono bota bez dodatkowej treści)";
+    const recentMessages = await message.channel.messages.fetch({ limit: 20 }).catch(() => null);
+    if (recentMessages) {
+      const recentUserMessages = [...recentMessages.values()]
+        .filter((entry) => entry.author.id === message.author.id
+          && !entry.author.bot
+          && entry.createdTimestamp >= message.createdTimestamp
+          && entry.createdTimestamp <= Date.now())
+        .sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+      const combinedText = recentUserMessages
+        .map((entry) => getBotMentionPromptText(entry))
+        .filter(Boolean)
+        .join("\n");
+      if (combinedText) userPrompt = combinedText;
+    }
     conversationHistory.push({
       role: "user",
-      content: `${message.member?.displayName ?? message.author.username}${message.channel.topic?.startsWith("ticket:") ? ` (ticket Poznań RP, kategoria: ${ticketCategories.find((item) => item.key === message.channel.topic.split(":")[2])?.title ?? "zgłoszenie"}; pomóż rozwiązać sprawę i w razie potrzeby wskaż personel)` : ""}: ${getBotMentionPromptText(message) || "(oznaczono bota bez dodatkowej treści)"}${channelDirectory ? `\nKanały tekstowe pasujące do wyszukiwania (używaj tylko tych oznaczeń):\n${channelDirectory}` : ""}`,
+      content: `${message.member?.displayName ?? message.author.username}${message.channel.topic?.startsWith("ticket:") ? ` (ticket Poznań RP, kategoria: ${ticketCategories.find((item) => item.key === message.channel.topic.split(":")[2])?.title ?? "zgłoszenie"}; pomóż rozwiązać sprawę i w razie potrzeby wskaż personel)` : ""}: ${userPrompt}${channelDirectory ? `\nKanały tekstowe pasujące do wyszukiwania (używaj tylko tych oznaczeń):\n${channelDirectory}` : ""}`,
     });
     botMentionConversationHistories.set(contextKey, {
       messages: conversationHistory.slice(-10),
