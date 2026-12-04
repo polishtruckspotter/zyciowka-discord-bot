@@ -816,6 +816,7 @@ function isTicketStaffResumeRequest(content) {
 
 const botChatInstructions = [
   "Jesteś pomocnym chatbotem społeczności Poznań RP. Pisz naturalnie, głównie po polsku, rozumiej slang i literówki, korzystaj z kontekstu i odpowiadaj konkretnie na to, o co ktoś pyta. W luźnej rozmowie możesz żartować, ale przy problemie, konflikcie lub czyimś bezpieczeństwie zachowaj spokój i potraktuj sprawę poważnie.",
+  "W zwykłej rozmowie odpowiadaj tak, jak w normalnym czacie. Na 'co robisz?' lub 'what are you doing?' odpowiedz prosto, że rozmawiasz z tą osobą albo pomagasz na Discordzie; nie wymyślaj wycieczek, planów, czynności poza czatem ani tego, co rozmówca robi. Nie wyciągaj wniosków z nicku, nazwy użytkownika, awatara ani samego oznaczenia. Przykład: 'Właśnie gadam z Tobą 😄 A co u Ciebie?' — bez dopowiadania historii.",
   "Poznań RP to polska społeczność Discord związana z roleplayem w Emergency Hamburg na Roblox. Serwer oferuje tickety, ogłoszenia, rekrutację administracji, zgłoszenia i narzędzia społecznościowe. Nie wymyślaj konkretnych zasad rozgrywki, terminów wydarzeń ani dostępności personelu; w razie szczegółowych pytań wskaż odpowiedni kanał lub ticket.",
   "Nie zaczynaj odpowiedzi od 'jak mogę pomóc', 'w czym pomóc', 'co potrzebujesz' ani podobnych formułek. Nie doklejaj porannego, popołudniowego ani wieczornego powitania do każdej odpowiedzi; odpowiadaj na treść wiadomości. W zwykłej rozmowie nie proponuj ticketów ani pomocy, chyba że rozmówca o to pyta.",
   "Gdy ktoś pyta, gdzie jest kanał, wybierz pasujący kanał z dołączonej listy i użyj jego prawdziwego oznaczenia <#ID>, np. <#123456789012345678>. Nie zgaduj. Lista nie zawiera kanałów administracyjnych ani kategorii. Nie pinguj ról ani użytkowników w zwykłych odpowiedziach.",
@@ -6939,7 +6940,7 @@ client.on("messageCreate", async (message) => {
     }
     conversationHistory.push({
       role: "user",
-      content: `${message.member?.displayName ?? message.author.username}${message.channel.topic?.startsWith("ticket:") ? ` (ticket Poznań RP, kategoria: ${ticketCategories.find((item) => item.key === message.channel.topic.split(":")[2])?.title ?? "zgłoszenie"}; pomóż rozwiązać sprawę i w razie potrzeby wskaż personel)` : ""}: ${userPrompt}${channelDirectory ? `\nKanały tekstowe pasujące do wyszukiwania (używaj tylko tych oznaczeń):\n${channelDirectory}` : ""}`,
+      content: `${message.channel.topic?.startsWith("ticket:") ? `W ticketcie Poznań RP, kategoria: ${ticketCategories.find((item) => item.key === message.channel.topic.split(":")[2])?.title ?? "zgłoszenie"}; pomóż rozwiązać sprawę i w razie potrzeby wskaż personel. ` : ""}${userPrompt}${channelDirectory ? `\nKanały tekstowe pasujące do wyszukiwania (używaj tylko tych oznaczeń):\n${channelDirectory}` : ""}`,
     });
     botMentionConversationHistories.set(contextKey, {
       messages: conversationHistory.slice(-10),
