@@ -117,10 +117,97 @@ const codeInformationChannelId = "1561435546365067373";
 const ticketHandoffLogChannelId = "1561471914982117376";
 const noMassMentionRoleId = "1561435544993665153";
 const commandGuildId = process.env.GUILD_ID || "1561435544930623619";
+const channelVisibilityRoleIds = ["1561435544985272348", noMassMentionRoleId];
+const channelVisibilityCategoryIds = new Set([
+  "1561435546365067372",
+  "1561435546159415332",
+  "1561435546159415329",
+  "1561435546624991341",
+  "1561435546876907695",
+  "1561435546876907697",
+  "1561435547208126577",
+  "1561435547208126581",
+  "1574769907214852167",
+  "1561435547547861183",
+]);
+const channelVisibilityExplicitChannelIds = new Set(["1561435547753521315"]);
+const channelVisibilityExcludedChannelIds = new Set([
+  "1561435546365067366",
+  "1561435547753521313",
+]);
+const channelVisibilitySyncInProgress = new Set();
+const channelVisibilityReason = "Zapewnienie widoczności wskazanych kanałów dla skonfigurowanych ról.";
 const praiseLogChannelIds = {
   skarga: "1561435546624991333",
   pochwala: "1561435546365067374",
 };
+
+function isChannelVisibilityTarget(channel) {
+  if (!channel || channel.guildId !== commandGuildId || channelVisibilityExcludedChannelIds.has(channel.id)) return false;
+  return channelVisibilityCategoryIds.has(channel.id) ||
+    channelVisibilityCategoryIds.has(channel.parentId) ||
+    channelVisibilityExplicitChannelIds.has(channel.id);
+}
+
+async function ensureConfiguredChannelVisibility(channel) {
+  if (!isChannelVisibilityTarget(channel)) return 0;
+  if (channelVisibilitySyncInProgress.has(channel.id)) return 0;
+  channelVisibilitySyncInProgress.add(channel.id);
+  try {
+    let updated = 0;
+    for (const roleId of channelVisibilityRoleIds) {
+      const role = channel.guild.roles.cache.get(roleId) ?? await channel.guild.roles.fetch(roleId).catch(() => null);
+      if (!role) {
+        console.warn(`[channel visibility] Nie znaleziono roli ${roleId} na serwerze ${channel.guildId}.`);
+        continue;
+      }
+      if (channel.permissionsFor(role)?.has(PermissionFlagsBits.ViewChannel)) continue;
+      try {
+        await channel.permissionOverwrites.edit(role, { ViewChannel: true }, channelVisibilityReason);
+        updated += 1;
+      } catch (error) {
+        console.error(`[channel visibility] Nie udało się nadać roli ${roleId} dostępu do kanału ${channel.id}:`, error);
+      }
+    }
+    return updated;
+  } finally {
+    channelVisibilitySyncInProgress.delete(channel.id);
+  }
+}
+
+async function syncConfiguredChannelVisibility(guild) {
+  if (!guild || guild.id !== commandGuildId) return;
+  const botMember = await guild.members.fetchMe();
+  if (!botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
+    console.warn("[channel visibility] Bot nie ma uprawnienia Zarządzanie kanałami; synchronizacja widoczności pominięta.");
+    return;
+  }
+  const channels = await guild.channels.fetch();
+  for (const categoryId of channelVisibilityCategoryIds) {
+    if (channels.get(categoryId)?.type !== ChannelType.GuildCategory) {
+      console.warn(`[channel visibility] Nie znaleziono kategorii ${categoryId} na serwerze ${guild.id}.`);
+    }
+  }
+  const targets = [...channels.values()].filter(isChannelVisibilityTarget);
+  let updated = 0;
+  for (const channel of targets) {
+    updated += await ensureConfiguredChannelVisibility(channel);
+  }
+  console.info(`[channel visibility] Sprawdzono ${targets.length} kanałów; dodano ${updated} nadpisań widoczności dla ról.`);
+}
+
+client.on("channelCreate", (channel) => {
+  ensureConfiguredChannelVisibility(channel).catch((error) => {
+    console.error("[channel visibility] Nie udało się ustawić widoczności nowego kanału:", error);
+  });
+});
+
+client.on("channelUpdate", (_oldChannel, channel) => {
+  ensureConfiguredChannelVisibility(channel).catch((error) => {
+    console.error("[channel visibility] Nie udało się zaktualizować widoczności kanału:", error);
+  });
+});
+
 const weaponPermitQuestions = [
   { key: "Nick Roblox", prompt: "🎮 Nick Roblox:" },
   { key: "Imię i nazwisko", prompt: "🪪 Jakie fikcyjne imię i nazwisko wpisać na legitymacji? Podaj dane swojej postaci RP, nie prawdziwe dane." },
@@ -6620,14 +6707,19 @@ client.once("ready", async () => {
     if (!/^\d{17,20}$/.test(commandGuildId)) {
       throw new Error("GUILD_ID musi być prawidłowym numerycznym ID serwera Discord.");
     }
+    let guild;
     try {
-      await client.guilds.fetch(commandGuildId);
+      guild = await client.guilds.fetch(commandGuildId);
     } catch (error) {
       throw new Error(
         `Bot nie jest członkiem serwera ${commandGuildId} albo nie może go pobrać. Zaproś bota na ten serwer przez link OAuth2 z uprawnieniami bot i applications.commands.`,
         { cause: error },
       );
     }
+
+    await syncConfiguredChannelVisibility(guild).catch((error) => {
+      console.error("[channel visibility] Nie udało się zsynchronizować widoczności kanałów podczas startu:", error);
+    });
 
     const route = Routes.applicationGuildCommands(process.env.CLIENT_ID, commandGuildId);
     await rest.put(route, { body: commands });
