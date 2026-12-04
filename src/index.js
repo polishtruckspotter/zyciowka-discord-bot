@@ -129,6 +129,7 @@ const channelVisibilityCategoryIds = new Set([
   "1561435547208126581",
   "1574769907214852167",
   "1561435547547861183",
+  "1561435548151713839",
 ]);
 const channelVisibilityExplicitChannelIds = new Set(["1561435547753521315"]);
 const channelVisibilityExcludedChannelIds = new Set([
@@ -843,7 +844,7 @@ function getConfiguredBotAiProviders() {
   return [providers[selected], ...configured.filter((provider) => provider.id !== selected)];
 }
 
-async function generateWithBotAiProvider(provider, conversationHistory, onPartialReply) {
+async function generateWithBotAiProvider(provider, conversationHistory) {
   let url;
   let headers = { "Content-Type": "application/json" };
   let body;
@@ -898,7 +899,6 @@ async function generateWithBotAiProvider(provider, conversationHistory, onPartia
 
   let reply = "";
   let pending = "";
-  let lastPublishedLength = 0;
   const publishBlock = async (block) => {
     const data = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
     if (!data || data === "[DONE]") return;
@@ -923,10 +923,6 @@ async function generateWithBotAiProvider(provider, conversationHistory, onPartia
     }
     if (typeof delta !== "string" || !delta) return;
     reply += delta;
-    if (onPartialReply && reply.length >= 20 && reply.length - lastPublishedLength >= 25) {
-      lastPublishedLength = reply.length;
-      await onPartialReply(reply.slice(0, 1900));
-    }
   };
 
   const reader = response.body.getReader();
@@ -944,14 +940,11 @@ async function generateWithBotAiProvider(provider, conversationHistory, onPartia
   }
   if (pending.trim()) await publishBlock(pending);
   const finalReply = reply.trim();
-  if (onPartialReply && finalReply && finalReply.length !== lastPublishedLength) {
-    await onPartialReply(finalReply.slice(0, 1900));
-  }
   if (!finalReply) throw new Error(`${provider.name} API returned an empty reply.`);
   return finalReply.slice(0, 1900);
 }
 
-async function generateBotMentionReply(message, previousBotReply = "", conversationHistory = [], onPartialReply = null) {
+async function generateBotMentionReply(message, previousBotReply = "", conversationHistory = []) {
   const normalizedContent = normalizePolishText(getPlainBotMentionText(message));
   if (/\b(najlepsz\w*|best)\b/.test(normalizedContent) && /\b(serwer\w*|server\w*|discord\w*)\b/.test(normalizedContent)) {
     return "Poznań RP.";
@@ -978,7 +971,7 @@ async function generateBotMentionReply(message, previousBotReply = "", conversat
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
     try {
-      return await generateWithBotAiProvider(provider, conversationHistory, onPartialReply);
+      return await generateWithBotAiProvider(provider, conversationHistory);
     } catch (error) {
       lastError = error;
       if (provider.id === "gemini" && error.status === 404) {
