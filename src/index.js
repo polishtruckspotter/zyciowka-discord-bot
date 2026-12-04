@@ -634,6 +634,72 @@ function getPlainBotMentionText(message) {
     .trim();
 }
 
+function channelNameTokens(value) {
+  return normalizePolishText(value).replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+}
+
+function channelTokenMatches(nameToken, queryToken) {
+  if (nameToken === queryToken) return 1;
+  if (Math.min(nameToken.length, queryToken.length) >= 4 && (nameToken.startsWith(queryToken) || queryToken.startsWith(nameToken))) return 0.85;
+  if (Math.min(nameToken.length, queryToken.length) < 5 || Math.abs(nameToken.length - queryToken.length) > 1) return 0;
+  let left = 0;
+  let right = 0;
+  let edits = 0;
+  while (left < nameToken.length && right < queryToken.length) {
+    if (nameToken[left] === queryToken[right]) {
+      left += 1;
+      right += 1;
+    } else {
+      edits += 1;
+      if (edits > 1) return 0;
+      if (nameToken.length > queryToken.length) left += 1;
+      else if (queryToken.length > nameToken.length) right += 1;
+      else {
+        left += 1;
+        right += 1;
+      }
+    }
+  }
+  if (left < nameToken.length || right < queryToken.length) edits += 1;
+  return edits <= 1 ? 0.7 : 0;
+}
+
+function getPublicTextChannels(guild) {
+  return [...guild.channels.cache.values()].filter((channel) => {
+    if (channel.type !== ChannelType.GuildText) return false;
+    if (!channel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) return false;
+    const parentName = channel.parent?.name ?? guild.channels.cache.get(channel.parentId)?.name ?? "";
+    return !/admin|administracj|moderacj|zarzad/i.test(`${channel.name} ${parentName}`);
+  });
+}
+
+function findRequestedChannel(guild, content) {
+  const text = normalizePolishText(content);
+  const queryTokens = channelNameTokens(text).filter((token) => ![
+    "gdzie", "jest", "sa", "znajde", "znalezc", "znajdz", "szukam", "szukac", "szukac", "kanal", "kanaly", "czat", "chat", "channel", "channels", "where", "find", "looking", "for", "which", "what", "the", "is", "are", "please", "mi", "prosze", "podaj", "pokaz", "daj",
+  ].includes(token));
+  const channels = getPublicTextChannels(guild);
+  const channelWord = /\b(?:kanal\w*|czat|chat|channels?|chatroom)\b/i.test(text);
+  const searchIntent = /\b(?:gdzie|where|find|looking\s+for|szuk\w*|znajdz\w*|znalezc)\b/i.test(text);
+  const channelQuestion = channelWord && /\b(?:which|what|ktory|ktorego|jaki|podaj|pokaz|daj|wyslij|link|send|give|show)\b/i.test(text);
+  if (!searchIntent && !channelQuestion) {
+    return { asked: false, channel: null, channels };
+  }
+
+  const ranked = channels.map((channel) => {
+    const tokens = channelNameTokens(channel.name).filter((token) => !["kanal", "channel", "czat", "chat"].includes(token));
+    if (!tokens.length) return { channel, score: 0 };
+    const weights = tokens.map((token) => Math.max(0, ...queryTokens.map((queryToken) => channelTokenMatches(token, queryToken))));
+    return { channel, score: weights.reduce((sum, weight) => sum + weight, 0) / tokens.length };
+  }).sort((a, b) => b.score - a.score);
+  const best = ranked[0];
+  const runnerUp = ranked[1];
+  if (!best || best.score < 0.5 || (runnerUp && best.score - runnerUp.score < 0.15)) {
+    return { asked: true, channel: null, channels };
+  }
+  return { asked: true, channel: best.channel, channels };
+}
+
 function isTicketStaffHandoffRequest(content) {
   const text = normalizePolishText(content);
   const staffTerms = "opiekun\\w*|obslug\\w*|personel|pracownik\\w*|admin\\w*|administracj\\w*|moderator\\w*|czlowiek\\w*|handler\\w*|staff|someone|somebody|permissions?|uprawnien\\w*|permisj\\w*";
@@ -6680,11 +6746,11 @@ client.on("messageCreate", async (message) => {
     if (conversationHistory.length === 0 && isReplyToBot) {
       conversationHistory.push({ role: "assistant", content: referencedMessage.content.slice(0, 500) });
     }
-    const asksWhereChannel = /\b(gdzie|jak\s+znalezc|gdzie\s+jest|ktory|ktorego|jaki)\b.{0,50}\b(kanal|kana[lł]y|czat|chat)\b|\b(kanal|kana[lł]y)\b.{0,50}\b(gdzie|znalezc|szukac)\b/i.test(normalizePolishText(getPlainBotMentionText(message)));
-    const channelDirectory = asksWhereChannel && message.guild
-      ? [...message.guild.channels.cache.values()]
-        .filter((channel) => channel.type === ChannelType.GuildText)
-        .filter((channel) => !/admin|administracj|moderacj|zarzad/i.test(`${channel.name} ${channel.parent?.name ?? ""}`))
+    const channelSearch = message.guild
+      ? findRequestedChannel(message.guild, getPlainBotMentionText(message))
+      : { asked: false, channel: null, channels: [] };
+    const channelDirectory = channelSearch.asked
+      ? channelSearch.channels
         .slice(0, 100)
         .map((channel) => `${channel.name}: <#${channel.id}>`)
         .join("\n")
@@ -6726,12 +6792,16 @@ client.on("messageCreate", async (message) => {
         }
       };
       try {
-        reply = await generateBotMentionReply(
-          message,
-          isReplyToBot ? referencedMessage.content : "",
-          conversationHistory,
-          publishPartialReply,
-        );
+        if (channelSearch.channel) {
+          reply = `Znalazłem pasujący kanał: <#${channelSearch.channel.id}>.`;
+        } else {
+          reply = await generateBotMentionReply(
+            message,
+            isReplyToBot ? referencedMessage.content : "",
+            conversationHistory,
+            publishPartialReply,
+          );
+        }
       } catch (error) {
         console.error("Nie udało się wygenerować odpowiedzi AI; używam odpowiedzi lokalnej:", error);
         reply = createBotMentionReply(message, previousContext, isReplyToBot ? referencedMessage.content : "");
@@ -6910,7 +6980,6 @@ client.on("interactionCreate", async (interaction) => {
 
 client.once("ready", async () => {
   schedulePoznanMorningMessage();
-  schedulePoznanEveryonePings();
   const rosterGuild = client.guilds.cache.get(commandGuildId);
   if (rosterGuild) {
     scheduleStaffRosterRefresh(rosterGuild);
@@ -7041,70 +7110,6 @@ function schedulePoznanMorningMessage() {
     setTimeout(timer, delay);
   };
   setTimeout(timer, (5 + Math.random() * 10) * 60 * 1000);
-}
-
-function schedulePoznanEveryonePings() {
-  const channelId = process.env.ANNOUNCEMENT_CHANNEL_ID?.trim();
-  if (!channelId) {
-    console.info("Losowe pingowanie @everyone jest wyłączone; ustaw ANNOUNCEMENT_CHANNEL_ID, aby wskazać kanał.");
-    return;
-  }
-
-  const timezone = "Europe/Warsaw";
-  const dateFormatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
-  });
-  const timeFormatter = new Intl.DateTimeFormat("en-GB", {
-    timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  });
-  const windows = {
-    morning: { start: 7, end: 12, label: "rano" },
-    afternoon: { start: 12, end: 18, label: "po południu" },
-    evening: { start: 18, end: 22, label: "wieczorem" },
-  };
-
-  const tick = async () => {
-    try {
-      const now = new Date();
-      const day = dateFormatter.format(now);
-      const timeParts = Object.fromEntries(timeFormatter.formatToParts(now).map(({ type, value }) => [type, value]));
-      const currentMinutes = Number(timeParts.hour) * 60 + Number(timeParts.minute);
-      let schedule = webhookConfigs[commandGuildId]?.everyonePingSchedule;
-      if (!schedule || schedule.day !== day) {
-        schedule = {
-          day,
-          sent: [],
-          times: Object.fromEntries(Object.entries(windows).map(([key, window]) => {
-            const minute = window.start * 60 + Math.floor(Math.random() * (window.end - window.start) * 60);
-            return [key, minute];
-          })),
-        };
-        await updateWebhookConfig(commandGuildId, { everyonePingSchedule: schedule });
-      }
-
-      const duePeriod = Object.entries(windows).find(([key, window]) =>
-        !schedule.sent.includes(key) && currentMinutes >= schedule.times[key] && currentMinutes < window.end * 60,
-      );
-      if (duePeriod) {
-        const [key, window] = duePeriod;
-        const channel = await client.channels.fetch(channelId);
-        if (!channel?.isTextBased() || channel.type !== ChannelType.GuildText || channel.guild?.id !== commandGuildId) {
-          throw new Error(`Kanał ogłoszeń ${channelId} nie istnieje albo nie jest tekstowy na serwerze Poznań RP.`);
-        }
-        await channel.send({
-          content: `@everyone ⏰ Miłego dnia ${window.label}! Wpadnijcie na Poznań RP i bawcie się dobrze w Emergency Hamburg.`,
-          allowedMentions: { parse: ["everyone"] },
-        });
-        schedule.sent.push(key);
-        await updateWebhookConfig(commandGuildId, { everyonePingSchedule: schedule });
-        console.info(`Wysłano zaplanowany ping @everyone (${key}) na kanale ${channelId}.`);
-      }
-    } catch (error) {
-      console.error("Nie udało się obsłużyć zaplanowanego pingowania @everyone:", error);
-    }
-    setTimeout(tick, 30 * 1000);
-  };
-  setTimeout(tick, 5 * 1000);
 }
 
 const missing = getMissingConfiguration(["DISCORD_TOKEN", "CLIENT_ID"]);
