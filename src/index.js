@@ -800,8 +800,11 @@ function findRequestedChannel(guild, content) {
   // "Rekrutacja" is the public recruitment channel. Do not let similarly named
   // staff-only channels such as "sprawdzanie podań" win fuzzy name matching.
   if (/\brekrutacj\w*\b/i.test(text)) {
-    const recruitmentChannel = channels.find((channel) => channel.id === "1578458342257328308");
-    if (recruitmentChannel) return { asked: true, channel: recruitmentChannel, channels };
+    const recruitmentChannel = guild.channels.cache.get("1578458342257328308");
+    const isPublicTextChannel = recruitmentChannel?.type === ChannelType.GuildText
+      && recruitmentChannel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
+    if (isPublicTextChannel) return { asked: true, channel: recruitmentChannel, channels };
+    return { asked: true, channel: null, channels };
   }
 
   const ranked = channels.map((channel) => {
@@ -6939,6 +6942,8 @@ client.on("messageCreate", async (message) => {
       ? findRequestedChannel(message.guild, getPlainBotMentionText(message))
       : { asked: false, channel: null, channels: [] };
     const privateChannelRequest = isPrivateChannelLocationRequest(getPlainBotMentionText(message));
+    const recruitmentChannelRequest = channelSearch.asked
+      && /\brekrutacj\w*\b/i.test(normalizePolishText(getPlainBotMentionText(message)));
     const channelDirectory = channelSearch.asked
       ? channelSearch.channels
         .slice(0, 100)
@@ -6993,6 +6998,10 @@ client.on("messageCreate", async (message) => {
           reply = "Widzę, że potrzebujesz pilnej pomocy w grze. Przekazuję zgłoszenie administracji — dopisz proszę krótko, co dokładnie się dzieje, jeśli możesz.";
         } else if (privateChannelRequest) {
           reply = "Mogę pomóc znaleźć kanał publiczny, np. rekrutację lub pomoc.";
+        } else if (recruitmentChannelRequest && channelSearch.channel) {
+          reply = `Kanał rekrutacji: <#${channelSearch.channel.id}>.`;
+        } else if (recruitmentChannelRequest) {
+          reply = "Nie mogę potwierdzić publicznego kanału rekrutacji. Poproś administrację o sprawdzenie jego widoczności.";
         } else if (channelSearch.channel) {
           reply = `Znalazłem pasujący kanał: <#${channelSearch.channel.id}>.`;
         } else {
