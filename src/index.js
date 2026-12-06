@@ -797,6 +797,13 @@ function findRequestedChannel(guild, content) {
     return { asked: false, channel: null, channels };
   }
 
+  // "Rekrutacja" is the public recruitment channel. Do not let similarly named
+  // staff-only channels such as "sprawdzanie podań" win fuzzy name matching.
+  if (/\brekrutacj\w*\b/i.test(text)) {
+    const recruitmentChannel = channels.find((channel) => channel.id === "1578458342257328308");
+    if (recruitmentChannel) return { asked: true, channel: recruitmentChannel, channels };
+  }
+
   const ranked = channels.map((channel) => {
     const tokens = channelNameTokens(channel.name).filter((token) => !["kanal", "channel", "czat", "chat"].includes(token));
     if (!tokens.length) return { channel, score: 0 };
