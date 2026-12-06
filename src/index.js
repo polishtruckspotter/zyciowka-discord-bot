@@ -797,14 +797,11 @@ function findRequestedChannel(guild, content) {
     return { asked: false, channel: null, channels };
   }
 
-  // "Rekrutacja" is the public recruitment channel. Do not let similarly named
-  // staff-only channels such as "sprawdzanie podań" win fuzzy name matching.
+  // Use the configured recruitment destination directly, even when it is
+  // private. Never let a similarly named review channel win fuzzy matching.
   if (/\brekrutacj\w*\b/i.test(text)) {
     const recruitmentChannel = guild.channels.cache.get("1578458342257328308");
-    const isPublicTextChannel = recruitmentChannel?.type === ChannelType.GuildText
-      && recruitmentChannel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
-    if (isPublicTextChannel) return { asked: true, channel: recruitmentChannel, channels };
-    return { asked: true, channel: null, channels };
+    return { asked: true, channel: recruitmentChannel ?? null, channels };
   }
 
   const ranked = channels.map((channel) => {
@@ -6998,10 +6995,8 @@ client.on("messageCreate", async (message) => {
           reply = "Widzę, że potrzebujesz pilnej pomocy w grze. Przekazuję zgłoszenie administracji — dopisz proszę krótko, co dokładnie się dzieje, jeśli możesz.";
         } else if (privateChannelRequest) {
           reply = "Mogę pomóc znaleźć kanał publiczny, np. rekrutację lub pomoc.";
-        } else if (recruitmentChannelRequest && channelSearch.channel) {
-          reply = `Kanał rekrutacji: <#${channelSearch.channel.id}>.`;
         } else if (recruitmentChannelRequest) {
-          reply = "Nie mogę potwierdzić publicznego kanału rekrutacji. Poproś administrację o sprawdzenie jego widoczności.";
+          reply = "Kanał rekrutacji: <#1578458342257328308>.";
         } else if (channelSearch.channel) {
           reply = `Znalazłem pasujący kanał: <#${channelSearch.channel.id}>.`;
         } else {
