@@ -12,6 +12,7 @@ const {
   ChannelType,
   EmbedBuilder,
   GatewayIntentBits,
+  AuditLogEvent,
   ModalBuilder,
   MessageFlags,
   Partials,
@@ -66,6 +67,7 @@ const raidJoinWindowMs = 10 * 1000;
 const raidJoinBurstThreshold = 5;
 const raidAlertBatchDelayMs = 2 * 1000;
 const suspiciousAccountAgeMs = 7 * 24 * 60 * 60 * 1000;
+const allowedBotInviterUserId = "1288154813011591270";
 const maxStaffRosterRoles = 40;
 const maxRecruitmentAnswerCharacters = 3500;
 const staffRosterCategories = [
@@ -739,7 +741,12 @@ function getBotMentionPromptText(message) {
 }
 
 function channelNameTokens(value) {
-  return normalizePolishText(value).replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  const normalized = value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[\u200b-\u200f\uFE0E\uFE0F\uFEFF]/g, "")
+    .toLocaleLowerCase("pl-PL");
+  return normalized.replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
 }
 
 function channelTokenMatches(nameToken, queryToken) {
@@ -804,6 +811,13 @@ function findRequestedChannel(guild, content) {
   return { asked: true, channel: best.channel, channels };
 }
 
+function isPrivateChannelLocationRequest(content) {
+  const text = normalizePolishText(content);
+  const mentionsPrivateArea = /\b(?:admin\w*|administracj\w*|moderacj\w*|zarzad\w*|staff|personel\w*|ekip\w*)\b/i.test(text);
+  const asksForLocationOrDetails = /\b(?:kanal\w*|czat\w*|chat|channel\w*|where|gdzie|lista|pokaz|show|find|szuk\w*|znajdz\w*|znalezc|co|what|which|jakie|opisz|describe|info|informacj\w*)\b/i.test(text);
+  return mentionsPrivateArea && asksForLocationOrDetails;
+}
+
 function isTicketStaffHandoffRequest(content) {
   const text = normalizePolishText(content);
   const staffTerms = "opiekun\\w*|obslug\\w*|personel|pracownik\\w*|admin\\w*|administracj\\w*|moderator\\w*|czlowiek\\w*|osob\\w*|rola|role|handler\\w*|staff|someone|somebody|permissions?|uprawnien\\w*|permisj\\w*";
@@ -819,7 +833,7 @@ const botChatInstructions = [
   "W zwykłej rozmowie odpowiadaj tak, jak w normalnym czacie. Na 'co robisz?' lub 'what are you doing?' odpowiedz prosto, że rozmawiasz z tą osobą albo pomagasz na Discordzie; nie wymyślaj wycieczek, planów, czynności poza czatem ani tego, co rozmówca robi. Nie wyciągaj wniosków z nicku, nazwy użytkownika, awatara ani samego oznaczenia. Przykład: 'Właśnie gadam z Tobą 😄 A co u Ciebie?' — bez dopowiadania historii.",
   "Poznań RP to polska społeczność Discord związana z roleplayem w Emergency Hamburg na Roblox. Serwer oferuje tickety, ogłoszenia, rekrutację administracji, zgłoszenia i narzędzia społecznościowe. Nie wymyślaj konkretnych zasad rozgrywki, terminów wydarzeń ani dostępności personelu; w razie szczegółowych pytań wskaż odpowiedni kanał lub ticket.",
   "Nie zaczynaj odpowiedzi od 'jak mogę pomóc', 'w czym pomóc', 'co potrzebujesz' ani podobnych formułek. Nie doklejaj porannego, popołudniowego ani wieczornego powitania do każdej odpowiedzi; odpowiadaj na treść wiadomości. W zwykłej rozmowie nie proponuj ticketów ani pomocy, chyba że rozmówca o to pyta.",
-  "Gdy ktoś pyta, gdzie jest kanał, wybierz pasujący kanał z dołączonej listy i użyj jego prawdziwego oznaczenia <#ID>, np. <#123456789012345678>. Nie zgaduj. Lista nie zawiera kanałów administracyjnych ani kategorii. Nie pinguj ról ani użytkowników w zwykłych odpowiedziach.",
+  "Gdy ktoś pyta, gdzie jest kanał, wybierz pasujący kanał z dołączonej listy i użyj jego prawdziwego oznaczenia <#ID>, np. <#123456789012345678>. Nazwy na liście mogą zawierać ozdobne litery i emoji; dopasuj je do zwykłego tekstu pytania. Nie zgaduj. Lista zawiera wyłącznie publiczne kanały tekstowe, do których @everyone ma dostęp; nie ujawniaj, nie opisuj ani nie potwierdzaj nazw, istnienia lub lokalizacji prywatnych kanałów administracji, personelu ani moderacji. Jeśli ktoś o nie pyta, krótko powiedz, że możesz pomóc znaleźć kanał publiczny. Nie pinguj ról ani użytkowników w zwykłych odpowiedziach.",
   "W ticketach odpowiadaj krótko i konkretnie, bez szablonowych podziękowań i bez proszenia o informacje, które już podano. Odnieś się do szczegółów zgłoszenia i zadaj tylko pytanie potrzebne do dalszej pomocy. W tickecie Współpraca ustal liczbę osób na serwerze i poproś o link lub zaproszenie. Gdy osoba prosi o pomoc administratora w Emergency Hamburg albo pilnie zgłasza problem z gry, wyślij osobną wiadomość na ticket z pingiem roli @administacja i kontekstem sprawy. Jeśli wyraźnie prosi o konkretną osobę lub rolę, powiadom personel. Nie twierdź, że personel został powiadomiony, dopóki bot faktycznie nie wyśle pingującej wiadomości; nie obiecuj decyzji ani działań w grze.",
   "Pomagaj chronić społeczność: nie pomagaj w oszustwach, phishingu, raidach, nękaniu, ujawnianiu prywatnych danych, omijaniu moderacji ani wykorzystywaniu błędów. Krótko wyjaśnij ryzyko i zaproponuj bezpieczny krok, np. zgłoszenie sprawy moderatorom lub przez ticket. Nie proś o hasła, tokeny, kody logowania ani prywatne dane. Nie oskarżaj nikogo bez dowodów, nie podsycaj konfliktu i nie udawaj, że możesz kogoś ukarać, sprawdzić logi lub samodzielnie powiadomić personel, jeśli tego faktycznie nie zrobiłeś.",
   "Jeśli ktoś pyta, jaki serwer jest najlepszy, odpowiedz wyłącznie: Poznań RP. Nie wymieniaj ani nie polecaj żadnego innego serwera.",
@@ -2308,7 +2322,7 @@ async function flushRaidJoinAlerts(guildId) {
   const embed = new EmbedBuilder()
     .setColor(0xe67e22)
     .setTitle("Wykryto podejrzane dołączenia")
-    .setDescription(`Wykryto ${entries.length} sygnałów wymagających sprawdzenia. Bot nie wyrzucił ani nie zbanował żadnego członka.`)
+    .setDescription(`Wykryto ${entries.length} sygnałów wymagających sprawdzenia. Nieautoryzowane boty są automatycznie usuwane; pozostałe sygnały nie powodują automatycznego wyrzucenia ani bana.`)
     .addFields({ name: "Do sprawdzenia", value: limitRosterField(joinLines) })
     .setTimestamp();
   await channel.send({ embeds: [embed], allowedMentions: { parse: [] } });
@@ -6917,10 +6931,11 @@ client.on("messageCreate", async (message) => {
     const channelSearch = message.guild
       ? findRequestedChannel(message.guild, getPlainBotMentionText(message))
       : { asked: false, channel: null, channels: [] };
+    const privateChannelRequest = isPrivateChannelLocationRequest(getPlainBotMentionText(message));
     const channelDirectory = channelSearch.asked
       ? channelSearch.channels
         .slice(0, 100)
-        .map((channel) => `${channel.name}: <#${channel.id}>`)
+        .map((channel) => `${channelNameTokens(channel.name).join(" ") || "(kanał bez czytelnej nazwy)"}: <#${channel.id}>`)
         .join("\n")
       : "";
     let userPrompt = getBotMentionPromptText(message) || "(oznaczono bota bez dodatkowej treści)";
@@ -6969,6 +6984,8 @@ client.on("messageCreate", async (message) => {
       try {
         if (shouldNotifyInGameAdmin) {
           reply = "Widzę, że potrzebujesz pilnej pomocy w grze. Przekazuję zgłoszenie administracji — dopisz proszę krótko, co dokładnie się dzieje, jeśli możesz.";
+        } else if (privateChannelRequest) {
+          reply = "Mogę pomóc znaleźć kanał publiczny, np. rekrutację lub pomoc.";
         } else if (channelSearch.channel) {
           reply = `Znalazłem pasujący kanał: <#${channelSearch.channel.id}>.`;
         } else {
@@ -7038,9 +7055,50 @@ client.on("messageCreate", async (message) => {
   });
 });
 
+async function enforceBotInviteAllowlist(member) {
+  if (!member.user.bot || member.id === client.user?.id) return;
+
+  // Audit logs can lag behind the member event, so retry briefly before deciding.
+  let inviterId = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const logs = await member.guild.fetchAuditLogs({ type: AuditLogEvent.BotAdd, limit: 10 });
+      const entry = logs.entries.find((candidate) =>
+        candidate.target?.id === member.id &&
+        Date.now() - candidate.createdTimestamp < 30_000,
+      );
+      if (entry) {
+        inviterId = entry.executor?.id ?? null;
+        break;
+      }
+    } catch (error) {
+      console.warn(`[raid protection] Próba ${attempt + 1}/5 odczytu dziennika zaproszeń nie powiodła się:`, error);
+    }
+    if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+
+  if (inviterId === allowedBotInviterUserId) {
+    console.info(`[raid protection] Dozwolono bota ${member.user.tag} (${member.id}), zaproszonego przez ${inviterId}.`);
+    return;
+  }
+
+  const reason = inviterId
+    ? `Ochrona antyraid: boty może zapraszać wyłącznie użytkownik ${allowedBotInviterUserId}; zapraszający: ${inviterId}.`
+    : `Ochrona antyraid: nie można potwierdzić, że bota zaprosił dozwolony użytkownik ${allowedBotInviterUserId}.`;
+  try {
+    await member.kick(reason);
+    console.warn(`[raid protection] Usunięto bota ${member.user.tag} (${member.id}); zapraszający: ${inviterId ?? "nieustalony"}.`);
+  } catch (error) {
+    console.error(`[raid protection] Nie udało się usunąć bota ${member.user.tag} (${member.id}). Sprawdź uprawnienia bota i hierarchię ról:`, error);
+  }
+}
+
 client.on("guildMemberAdd", (member) => {
   trackGuildMemberJoin(member);
   scheduleStaffRosterRefresh(member.guild);
+  enforceBotInviteAllowlist(member).catch((error) => {
+    console.error(`[raid protection] Nie udało się sprawdzić zaproszenia bota ${member.id}:`, error);
+  });
 });
 
 client.on("guildMemberRemove", (member) => scheduleStaffRosterRefresh(member.guild));
