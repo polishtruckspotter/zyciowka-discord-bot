@@ -780,8 +780,8 @@ function channelTokenMatches(nameToken, queryToken) {
   return edits <= 1 ? 0.7 : 0;
 }
 
-function getPublicTextChannels(guild) {
-  return [...guild.channels.cache.values()].filter((channel) => {
+function getPublicTextChannels(guild, source = guild.channels.cache) {
+  return [...source.values()].filter((channel) => {
     if (channel.type !== ChannelType.GuildText) return false;
     if (!channel.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) return false;
     const parentName = channel.parent?.name ?? guild.channels.cache.get(channel.parentId)?.name ?? "";
@@ -789,25 +789,22 @@ function getPublicTextChannels(guild) {
   });
 }
 
-function findRequestedChannel(guild, content) {
+async function findRequestedChannel(guild, content) {
   const text = normalizePolishText(content);
   const queryTokens = channelNameTokens(text).filter((token) => ![
     "gdzie", "jest", "sa", "znajde", "znalezc", "znajdz", "szukam", "szukac", "szukac", "kanal", "kanaly", "czat", "chat", "channel", "channels", "where", "find", "looking", "for", "which", "what", "the", "is", "are", "please", "mi", "prosze", "podaj", "pokaz", "daj",
   ].includes(token));
-  const channels = getPublicTextChannels(guild);
   const channelWord = /\b(?:kanal\w*|czat|chat|channels?|chatroom)\b/i.test(text);
   const searchIntent = /\b(?:gdzie|where|find|looking\s+for|szuk\w*|znajdz\w*|znalezc)\b/i.test(text);
-  const channelQuestion = channelWord && /\b(?:which|what|ktory|ktorego|jaki|podaj|pokaz|daj|wyslij|link|send|give|show)\b/i.test(text);
-  if (!searchIntent && !channelQuestion) {
-    return { asked: false, channel: null, channels };
+  const postingIntent = /\b(?:post|send|share|upload|put|apply|submit|wrzuc\w*|wstaw\w*|wyslac|opublikow\w*|napisac|write)\b/i.test(text);
+  const channelTopic = /\b(?:rekrut\w*|recruit\w*|podan\w*|aplikacj\w*|application\w*|regulamin\w*|zasad\w*|pomoc|help|support|ogloszen\w*|dowod\w*|skarg\w*|report\w*|zglosz\w*|pochwal\w*|pojazd\w*|pozwolen\w*|bron\w*|zdjec\w*|screenshot\w*|screeny|ticket\w*)\b/i.test(text);
+  const channelQuestion = channelWord && /\b(?:which|what|ktory|ktorego|jaki|podaj|pokaz|daj|wyslij|link|send|give|show|where|gdzie|is|jest)\b/i.test(text);
+  const locationQuestion = postingIntent || (searchIntent && (channelWord || channelTopic));
+  if ((!channelQuestion && !locationQuestion) || queryTokens.length === 0) {
+    return { asked: false, channel: null, channels: [] };
   }
-
-  // Use the configured recruitment destination directly, even when it is
-  // private. Never let a similarly named review channel win fuzzy matching.
-  if (/\brekrutacj\w*\b/i.test(text)) {
-    const recruitmentChannel = guild.channels.cache.get("1578458342257328308");
-    return { asked: true, channel: recruitmentChannel ?? null, channels };
-  }
+  const fetchedChannels = await guild.channels.fetch().catch(() => null);
+  const channels = getPublicTextChannels(guild, fetchedChannels ?? guild.channels.cache);
 
   const ranked = channels.map((channel) => {
     const tokens = channelNameTokens(channel.name).filter((token) => !["kanal", "channel", "czat", "chat"].includes(token));
@@ -1018,12 +1015,15 @@ async function generateWithBotAiProvider(provider, conversationHistory, instruct
   return finalReply.slice(0, 1900);
 }
 
-async function generateBotMentionReply(message, previousBotReply = "", conversationHistory = []) {
+async function generateBotMentionReply(message, previousBotReply = "", conversationHistory = [], options = {}) {
   const normalizedContent = normalizePolishText(getPlainBotMentionText(message));
-  const timeReply = createTimeReply(normalizedContent);
-  if (timeReply) return timeReply;
-  if (/\b(najlepsz\w*|best)\b/.test(normalizedContent) && /\b(serwer\w*|server\w*|discord\w*)\b/.test(normalizedContent)) {
-    return "Poznań RP.";
+  const instructions = options.instructions ?? botChatInstructions;
+  if (!options.forceAi) {
+    const timeReply = createTimeReply(normalizedContent);
+    if (timeReply) return timeReply;
+    if (/\b(najlepsz\w*|best)\b/.test(normalizedContent) && /\b(serwer\w*|server\w*|discord\w*)\b/.test(normalizedContent)) {
+      return "Poznań RP.";
+    }
   }
   if (message.channelId === codeInformationChannelId && isPolishCodeQuestion(normalizedContent)) {
     return "Kod to `1fid26k3` — miłej zabawy w grze! 🎮";
@@ -1050,7 +1050,7 @@ async function generateBotMentionReply(message, previousBotReply = "", conversat
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
     try {
-      return await generateWithBotAiProvider(provider, conversationHistory);
+      return await generateWithBotAiProvider(provider, conversationHistory, instructions);
     } catch (error) {
       lastError = error;
       if (provider.id === "gemini" && error.status === 404) {
@@ -6990,14 +6990,14 @@ client.on("messageCreate", async (message) => {
       conversationHistory.push({ role: "assistant", content: referencedMessage.content.slice(0, 500) });
     }
     const channelSearch = message.guild
-      ? findRequestedChannel(message.guild, getPlainBotMentionText(message))
+      ? await findRequestedChannel(message.guild, getPlainBotMentionText(message))
       : { asked: false, channel: null, channels: [] };
     const privateChannelRequest = isPrivateChannelLocationRequest(getPlainBotMentionText(message));
-    const recruitmentChannelRequest = channelSearch.asked
-      && /\brekrutacj\w*\b/i.test(normalizePolishText(getPlainBotMentionText(message)));
+    const directoryChannels = channelSearch.channel
+      ? [channelSearch.channel, ...channelSearch.channels.filter((channel) => channel.id !== channelSearch.channel.id).slice(0, 99)]
+      : channelSearch.channels.slice(0, 100);
     const channelDirectory = channelSearch.asked
-      ? channelSearch.channels
-        .slice(0, 100)
+      ? directoryChannels
         .map((channel) => `${channelNameTokens(channel.name).join(" ") || "(kanał bez czytelnej nazwy)"}: <#${channel.id}>`)
         .join("\n")
       : "";
@@ -7075,10 +7075,27 @@ client.on("messageCreate", async (message) => {
           reply = "Widzę, że potrzebujesz pilnej pomocy w grze. Przekazuję zgłoszenie administracji — dopisz proszę krótko, co dokładnie się dzieje, jeśli możesz.";
         } else if (privateChannelRequest) {
           reply = "Mogę pomóc znaleźć kanał publiczny, np. rekrutację lub pomoc.";
-        } else if (recruitmentChannelRequest) {
-          reply = "Kanał rekrutacji: <#1578458342257328308>.";
-        } else if (channelSearch.channel) {
-          reply = `Znalazłem pasujący kanał: <#${channelSearch.channel.id}>.`;
+        } else if (channelSearch.asked) {
+          const channelInstructions = [
+            botChatInstructions,
+            "Gdy ktoś pyta, gdzie znaleźć kanał, gdzie coś opublikować albo o listę kanałów, dopasuj prośbę do nazw w przekazanej liście. Odpowiadaj naturalnie i krótko, używając prawdziwego oznaczenia Discord dokładnie w formie <#ID>. Wybieraj wyłącznie kanały z listy publicznych kanałów. Jeśli wskazano dopasowany kanał, użyj właśnie jego. Jeśli nie da się pewnie dopasować, zadaj krótkie pytanie doprecyzowujące zamiast zgadywać. Nie wymyślaj ID ani dodatkowych kanałów.",
+          ].join(" ");
+          const generated = await generateBotMentionReply(
+            message,
+            isReplyToBot ? referencedMessage.content : "",
+            conversationHistory,
+            { instructions: channelInstructions, forceAi: true },
+          );
+          const allowedChannelIds = new Set(channelSearch.channels.map((channel) => channel.id));
+          const mentionedChannelIds = [...generated.matchAll(/<#(\d+)>/g)].map((match) => match[1]);
+          const safeChannelReply = mentionedChannelIds.length > 0
+            && mentionedChannelIds.every((channelId) => allowedChannelIds.has(channelId))
+            && (!channelSearch.channel || mentionedChannelIds.every((channelId) => channelId === channelSearch.channel.id));
+          reply = safeChannelReply
+            ? generated
+            : channelSearch.channel
+              ? `Kanał, którego szukasz, jest tutaj: <#${channelSearch.channel.id}>.`
+              : "Nie mam pewności, o który kanał chodzi. Napisz, czego szukasz albo co chcesz tam zrobić, a dopasuję właściwe miejsce.";
         } else {
           reply = await generateBotMentionReply(
             message,
@@ -7088,7 +7105,11 @@ client.on("messageCreate", async (message) => {
         }
       } catch (error) {
         console.error("Nie udało się wygenerować odpowiedzi AI; używam odpowiedzi lokalnej:", error);
-        reply = conversationHistory.at(-1)?.images?.length
+        reply = channelSearch.asked
+          ? channelSearch.channel
+            ? `Kanał, którego szukasz, jest tutaj: <#${channelSearch.channel.id}>.`
+            : "Nie mam pewności, o który kanał chodzi. Napisz, czego szukasz albo co chcesz tam zrobić, a dopasuję właściwe miejsce."
+          : conversationHistory.at(-1)?.images?.length
           ? "Nie udało mi się teraz przeanalizować zdjęcia. Spróbuj ponownie za chwilę."
           : createBotMentionReply(message, previousContext, isReplyToBot ? referencedMessage.content : "");
       }
