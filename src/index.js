@@ -39,6 +39,7 @@ const { formatAiChannelReferences } = require("./channel-references");
 const { reportInteractionError } = require("./interaction-errors");
 const { replaceRole } = require("./role-change");
 const { getTicketStaffTopic, isTicketHandedOff } = require("./ticket-state");
+const { mafiaMapAttachmentName, mafiaMapAttachmentUrl, mafiaMapFileName } = require("./mafia-map");
 const music = require("./music");
 const { loadToken } = require("./config");
 process.env.DISCORD_TOKEN = loadToken();
@@ -285,7 +286,6 @@ const yesNoPollsPath = path.join(__dirname, "..", "data", "yes-no-polls.json");
 const yesNoGameSessionsPath = path.join(__dirname, "..", "data", "yes-no-game-sessions.json");
 const economyDataPath = path.join(__dirname, "..", "data", "economy.json");
 const mafiasDataPath = path.join(__dirname, "..", "data", "mafias.json");
-const mafiaMapFileName = "mapa mafii.png";
 const mafiaMapPath = path.join(__dirname, "..", "bot", mafiaMapFileName);
 const workCooldownMs = 60 * 60 * 1000;
 const dailyCooldownMs = 24 * 60 * 60 * 1000;
@@ -1608,7 +1608,7 @@ function buildMafiaEmbed(mafia, status) {
         ? [{ name: "Status", value: status ?? mafia.status }]
         : []),
     )
-    .setImage(`attachment://${mafiaMapFileName}`)
+    .setImage(mafiaMapAttachmentUrl)
     .setTimestamp(new Date(mafia.createdAt));
 
   return embed.setFooter({
@@ -2820,14 +2820,14 @@ async function handleSetupCommand(interaction) {
       .setColor(0x5865f2)
       .setTitle("Rejestracja mafii")
       .setDescription("Kliknij przycisk, aby wysłać zgłoszenie. W formularzu wybierzesz lokalizację 1–14 z mapy; personel rozpatrzy zgłoszenie.")
-      .setImage(`attachment://${mafiaMapFileName}`)
+      .setImage(mafiaMapAttachmentUrl)
       .setFooter({ text: `mafia-panel:${interaction.guildId}` });
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId("mafia:create").setLabel("Zgłoś mafię").setStyle(ButtonStyle.Primary),
     );
     const panelMessage = await panelChannel.send({
       embeds: [embed],
-      files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapFileName })],
+      files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapAttachmentName })],
       components: [row],
     });
     try {
@@ -3624,7 +3624,7 @@ async function handleCommand(interaction) {
       }
       const publication = await publicationChannel.send({
         embeds: [buildMafiaEmbed(mafia)],
-        files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapFileName })],
+        files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapAttachmentName })],
         allowedMentions: { parse: [] },
       });
       mafias.push({
@@ -5122,7 +5122,7 @@ async function handleMafiaDecision(interaction, approve) {
         }
         const publication = await publicationChannel.send({
           embeds: [buildMafiaEmbed(mafia)],
-          files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapFileName })],
+          files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapAttachmentName })],
           allowedMentions: { parse: [] },
         });
         records.push({
@@ -6170,7 +6170,7 @@ async function finalizeMafiaRequest(interaction, sessionKey, mafia) {
       }
       await requestsChannel.send({
         embeds: [buildMafiaEmbed(mafia, "Oczekuje na decyzję personelu")],
-        files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapFileName })],
+        files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapAttachmentName })],
         components: [makeMafiaReviewRow()],
         allowedMentions: { parse: [] },
       });
