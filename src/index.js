@@ -36,6 +36,7 @@ const { createFictionalRpCardImage } = requireLocal("fictional-rp-card");
 const { createWeaponPermitCardImage } = requireLocal("weapon-permit-card");
 const { getRecruitmentStyleIndicator } = require("./recruitment-ai-detector");
 const { formatAiChannelReferences } = require("./channel-references");
+const { replaceRole } = require("./role-change");
 const music = require("./music");
 const { loadToken } = require("./config");
 process.env.DISCORD_TOKEN = loadToken();
@@ -4546,7 +4547,9 @@ async function handleCommand(interaction) {
       throw new Error("Nieprawidłowa akcja zmiany roli.");
     }
     const shouldAddRole = isPromotionCommand ? action === "awans" : action === "plus";
-    const role = interaction.options.getRole("rola", true);
+    const currentRole = isPromotionCommand ? interaction.options.getRole("z_roli", true) : null;
+    const nextRole = isPromotionCommand ? interaction.options.getRole("na_role", true) : null;
+    const role = isPromotionCommand ? null : interaction.options.getRole("rola", true);
     const reason = interaction.options.getString("powod", true).trim();
     const destinationId = isPromotionCommand
       ? interaction.options.getChannel("kanal", true).id
@@ -4578,47 +4581,71 @@ async function handleCommand(interaction) {
       });
       return;
     }
-    if (
-      role.id === interaction.guild.id ||
-      role.managed ||
-      (moderator.id !== interaction.guild.ownerId &&
-        moderator.roles.highest.comparePositionTo(role) <= 0)
-    ) {
-      await interaction.reply({
-        content: "Nie możesz zarządzać tą rolą. Wybierz zwykłą rolę niższą od swojej najwyższej roli.",
-        ephemeral: true,
-      });
-      return;
+    const rolesToChange = isPromotionCommand ? [currentRole, nextRole] : [role];
+    if (isPromotionCommand) {
+      if (currentRole.id === nextRole.id) {
+        await interaction.reply({ content: "Wybierz dwie różne rangi.", ephemeral: true });
+        return;
+      }
+      if (!target.roles.cache.has(currentRole.id)) {
+        await interaction.reply({
+          content: `Użytkownik ${user} nie ma obecnej rangi ${currentRole}.`,
+          ephemeral: true,
+        });
+        return;
+      }
     }
-    if (
-      !botMember.permissions.has(PermissionFlagsBits.ManageRoles) ||
-      botMember.roles.highest.comparePositionTo(role) <= 0
-    ) {
-      await interaction.reply({
-        content: "Bot nie może zarządzać tą rolą. Nadaj mu uprawnienie Zarządzanie rolami i ustaw jego najwyższą rolę wyżej.",
-        ephemeral: true,
-      });
-      return;
+    for (const changedRole of rolesToChange) {
+      if (
+        changedRole.id === interaction.guild.id ||
+        changedRole.managed ||
+        (moderator.id !== interaction.guild.ownerId &&
+          moderator.roles.highest.comparePositionTo(changedRole) <= 0)
+      ) {
+        await interaction.reply({
+          content: "Nie możesz zarządzać wybraną rangą. Wybierz zwykłe role niższe od swojej najwyższej roli.",
+          ephemeral: true,
+        });
+        return;
+      }
+      if (
+        !botMember.permissions.has(PermissionFlagsBits.ManageRoles) ||
+        botMember.roles.highest.comparePositionTo(changedRole) <= 0
+      ) {
+        await interaction.reply({
+          content: "Bot nie może zarządzać wybraną rangą. Nadaj mu uprawnienie Zarządzanie rolami i ustaw jego najwyższą rolę wyżej.",
+          ephemeral: true,
+        });
+        return;
+      }
     }
 
-    if (shouldAddRole) {
+    if (isPromotionCommand) {
+      await replaceRole(target, currentRole, nextRole, reason);
+    } else if (shouldAddRole) {
       await target.roles.add(role, reason);
     } else {
       await target.roles.remove(role, reason);
     }
-    const actionText = shouldAddRole ? "nadano" : "zabrano";
+    const actionText = isPromotionCommand ? "zamieniono" : (shouldAddRole ? "nadano" : "zabrano");
     const actionLabel = isPromotionCommand
       ? (shouldAddRole ? "Awans" : "Degradacja")
       : (shouldAddRole ? "Nadanie roli" : "Zabranie roli");
     const actionDescription = isPromotionCommand
-      ? `${shouldAddRole ? "Awans" : "Degradacja"}: ${actionText} rolę ${role.name}.`
+      ? `${shouldAddRole ? "Awans" : "Degradacja"}: zamieniono rolę ${currentRole.name} na ${nextRole.name}.`
       : `Akcja: ${actionText} rolę ${role.name}.`;
+    const roleFields = isPromotionCommand
+      ? [
+          { name: "Z rangi", value: `${currentRole}` },
+          { name: "Na rangę", value: `${nextRole}` },
+        ]
+      : [{ name: "Rola", value: `${actionText} ${role}` }];
     const embed = new EmbedBuilder()
       .setColor(shouldAddRole ? 0x2ecc71 : 0xe74c3c)
       .setTitle(actionLabel)
       .addFields(
         { name: "Użytkownik", value: `${user} (${user.tag})` },
-        { name: "Rola", value: `${actionText} ${role}` },
+        ...roleFields,
         { name: "Powód", value: limitField(reason, 500) },
         { name: "Wykonał", value: `${interaction.user} (${interaction.user.tag})` },
       )
@@ -4629,7 +4656,7 @@ async function handleCommand(interaction) {
     });
     await interaction.reply({
       content: isPromotionCommand
-        ? `${shouldAddRole ? "Awansowano" : "Zdegradowano"} użytkownika ${user}; ${actionText} rolę ${role}. Embed wysłano na ${destination}.`
+        ? `${shouldAddRole ? "Awansowano" : "Zdegradowano"} użytkownika ${user}: ${currentRole} → ${nextRole}. Embed wysłano na ${destination}.`
         : `Użytkownikowi ${user} ${actionText} rolę ${role}. Embed wysłano na ${destination}.`,
       ephemeral: true,
     });

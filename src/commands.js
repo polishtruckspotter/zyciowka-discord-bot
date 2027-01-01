@@ -494,7 +494,7 @@ const commands = [
     ),
   new SlashCommandBuilder()
     .setName("awansdegrad")
-    .setDescription("Awansuje albo degraduje użytkownika przez zmianę jego roli.")
+    .setDescription("Awansuje albo degraduje użytkownika, zamieniając jego obecną rangę na nową.")
     .addUserOption((option) =>
       option.setName("uzytkownik").setDescription("Osoba do awansowania albo degradacji.").setRequired(true),
     )
@@ -509,7 +509,16 @@ const commands = [
         .setRequired(true),
     )
     .addRoleOption((option) =>
-      option.setName("rola").setDescription("Rola do nadania przy awansie lub zabrania przy degradacji.").setRequired(true),
+      option
+        .setName("z_roli")
+        .setDescription("Obecna ranga użytkownika, którą ma zastąpić nowa.")
+        .setRequired(true),
+    )
+    .addRoleOption((option) =>
+      option
+        .setName("na_role")
+        .setDescription("Nowa ranga nadawana użytkownikowi.")
+        .setRequired(true),
     )
     .addStringOption((option) =>
       option.setName("powod").setDescription("Powód awansu albo degradacji.").setMaxLength(500).setRequired(true),

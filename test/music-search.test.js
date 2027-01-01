@@ -1,9 +1,13 @@
 const assert = require("node:assert/strict");
+const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 const {
   buildTrackSearchQuery,
   createAudioFilters,
   createTrackChoices,
+  getLocalMusicTracks,
   getTrackUrl,
   handles,
   isSupportedNodeVersion,
@@ -31,6 +35,24 @@ test("limits autocomplete choice names to Discord's 100-character limit", () => 
 
   assert.equal(choice.name.length, 100);
   assert.equal(choice.value, "https://www.youtube.com/watch?v=ABCDEFGHIJK");
+});
+
+test("loads supported local music files in a stable looping playlist", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "discord-music-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, "second.mp3"), "");
+  writeFileSync(path.join(directory, "first.wav"), "");
+  writeFileSync(path.join(directory, "ignore.txt"), "");
+  mkdirSync(path.join(directory, "nested"));
+  writeFileSync(path.join(directory, "nested", "nested.mp3"), "");
+
+  assert.deepEqual(
+    getLocalMusicTracks(directory).map(({ title, loop }) => ({ title, loop })),
+    [
+      { title: "first", loop: true },
+      { title: "second", loop: true },
+    ],
+  );
 });
 
 test("/play accepts autocomplete on its required song option", () => {

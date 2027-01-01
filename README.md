@@ -149,10 +149,12 @@ Aby uruchomić automatyczne logi, skonfiguruj gamepass tak, aby jego Discord web
 - Ponowne uruchomienie `/setup-pozwolenie-na-bron` uzupełnia skonfigurowaną rolę posiadaczom już opublikowanych legitymacji, którzy nadal są na serwerze.
 - Wskaźnik stylu AI w podaniach porównuje powtarzane zwroty, początki i treść odpowiedzi; nadal jest wyłącznie heurystyką, nie dowodem ani prawdopodobieństwem.
 - Odpowiedzi AI zamieniają rozpoznane nazwy kanałów na rzeczywiste oznaczenia `<#ID>` i odrzucają ID kanałów spoza widocznego zestawu.
+- Node'owe `/awansdegrad` przyjmuje obecną i nową rangę; po nadaniu nowej usuwa starą, a w razie niepowodzenia jej usunięcia próbuje cofnąć zmianę.
 - W Pythonowym bocie `message.py` `/awansdegrad` wymaga uprawnienia Zarządzanie rolami i sprawdza hierarchię moderatora, bota oraz celu. Usunięto `/po-play`; `/skip` czeka na zakończenie bieżącego odtwarzania.
 - Node'owy `/play` (uruchamiany przez `npm start`) przyjmuje link albo wyszukuje YouTube po tytule i opcjonalnym wykonawcy; np. `/play utwor: Get Lucky wykonawca: Daft Punk`. Można też wpisać oba jako jeden tekst w polu `utwor` i wybrać podpowiedź. Nie wymaga plików muzycznych w repozytorium.
+- Node'owy bot po starcie odtwarza po kolei i zapętla pliki audio z `music_downloads/` na kanale głosowym `1561435547753521315`. Folder jest ignorowany przez Git, więc na Wispbyte prześlij pliki ręcznie do `/home/container/music_downloads`; sam Pull nie przeniesie utworów. Obsługiwane formaty: MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WEBM, WMA i AIFF.
 - Node'owe komendy muzyczne są rejestrowane przy starcie. Po zmianie wersji lub komend zrestartuj bota; `/diag` pokazuje błędy środowiska audio. Komendy `/eq`, `/bass` i zmiana `/volume` podczas odtwarzania przebudowują strumień od bieżącego miejsca.
-- Pythonowy `/play` wyświetla prywatny, stronicowany wybór utworu. Lista obejmuje pliki z `music/` i `music_downloads/`; nowe pliki pojawiają się bez restartu bota. Wrzucaj pobrane pliki bezpośrednio do `music_downloads/`. Ścieżkę można zmienić zmienną `DOWNLOADED_MUSIC_FOLDER`. Obsługiwane formaty: MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WEBM, WMA i AIFF. To osobny bot (`message.py`) i jego pliki nie są używane przez Node'owego bota.
+- Pythonowy `/play` wyświetla prywatny, stronicowany wybór utworu z plików w `music/` i `music_downloads/`. Ścieżkę folderu pobranych plików można zmienić zmienną `DOWNLOADED_MUSIC_FOLDER`. To osobny bot (`message.py`), niezależny od kolejki muzycznej bota Node.
 
 ## Sprawdzenie składni
 

@@ -1,4 +1,6 @@
 const { spawn, spawnSync } = require("node:child_process");
+const { readdirSync } = require("node:fs");
+const path = require("node:path");
 const {
   joinVoiceChannel,
   createAudioPlayer,
@@ -20,6 +22,8 @@ const {
 
 const queues = new Map();
 const defaultVoiceChannelId = "1561435547753521315";
+const localMusicDirectory = path.join(__dirname, "..", "music_downloads");
+const audioExtensions = new Set([".aac", ".aiff", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm", ".wma"]);
 let youtubeApiPromise;
 const voiceCommands = new Set([
   "play", "join", "skip", "stop", "queue", "pause", "resume", "leave",
@@ -126,6 +130,18 @@ function handles(commandName) {
 
 function buildTrackSearchQuery(title, artist = "") {
   return [title, artist].map((part) => part.trim()).filter(Boolean).join(" ");
+}
+
+function getLocalMusicTracks(directory = localMusicDirectory) {
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && audioExtensions.has(path.extname(entry.name).toLowerCase()))
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map((entry) => ({
+      title: path.parse(entry.name).name,
+      filePath: path.join(directory, entry.name),
+      duration: "plik lokalny",
+      loop: true,
+    }));
 }
 
 function getYoutubeVideoId(value) {
@@ -264,7 +280,10 @@ function ensurePlayer(guild, queue) {
 
     queue.player.on(AudioPlayerStatus.Idle, () => {
       if (queue.restarting) return;
-      if (queue.nowPlaying && queue.tracks[0] === queue.nowPlaying) queue.tracks.shift();
+      if (queue.nowPlaying && queue.tracks[0] === queue.nowPlaying) {
+        const finishedTrack = queue.tracks.shift();
+        if (finishedTrack.loop) queue.tracks.push(finishedTrack);
+      }
       queue.nowPlaying = null;
       queue.resource = null;
       queue.playing = false;
@@ -283,26 +302,10 @@ function ensurePlayer(guild, queue) {
   }
 }
 
-async function createTrackResource(queue, track, seekSeconds = 0) {
-  const { client, Quality } = await getYoutubeApi();
-  const video = await client.getInfo(track.url);
-  const stream = client.download(video, {
-    quality: Quality.HighestAudio,
-    filter: { hasAudio: true, hasVideo: false },
-    ...(seekSeconds > 0 ? { startTimeMs: Math.floor(seekSeconds * 1000) } : {}),
+async function createFfmpegResource(queue, args, inputStream = null) {
+  const ffmpeg = spawn("ffmpeg", args, {
+    stdio: [inputStream ? "pipe" : "ignore", "pipe", "pipe"],
   });
-  const filters = createAudioFilters(queue);
-  const needsProcessing = filters.length > 0 || queue.volume !== 1;
-
-  if (!needsProcessing) {
-    const probe = await demuxProbe(stream);
-    return createAudioResource(probe.stream, { inputType: probe.type });
-  }
-
-  const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vn"];
-  if (filters.length) args.push("-af", filters.join(","));
-  args.push("-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1");
-  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   ffmpeg.stderr.setEncoding("utf8");
   ffmpeg.stderr.on("data", (chunk) => {
@@ -327,22 +330,56 @@ async function createTrackResource(queue, track, seekSeconds = 0) {
     });
   } catch (error) {
     queue.lastError = error.message;
-    stream.destroy();
+    inputStream?.destroy();
     ffmpeg.kill();
-    throw new Error(`Nie można uruchomić FFmpeg dla efektów audio: ${error.message}`);
+    throw new Error(`Nie można uruchomić FFmpeg: ${error.message}`);
   }
   queue.ffmpegProcess = ffmpeg;
-  stream.on("error", (error) => ffmpeg.stdin.destroy(error));
-  stream.pipe(ffmpeg.stdin);
+  if (inputStream) {
+    inputStream.on("error", (error) => ffmpeg.stdin.destroy(error));
+    inputStream.pipe(ffmpeg.stdin);
+  }
   try {
     const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
     resource.volume.setVolume(queue.volume);
     return resource;
   } catch (error) {
     stopFfmpeg(ffmpeg);
+    inputStream?.destroy();
     if (queue.ffmpegProcess === ffmpeg) queue.ffmpegProcess = null;
     throw error;
   }
+}
+
+async function createTrackResource(queue, track, seekSeconds = 0) {
+  const filters = createAudioFilters(queue);
+  if (track.filePath) {
+    const args = ["-hide_banner", "-loglevel", "error"];
+    if (seekSeconds > 0) args.push("-ss", String(seekSeconds));
+    args.push("-re", "-i", track.filePath, "-vn");
+    if (filters.length) args.push("-af", filters.join(","));
+    args.push("-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1");
+    return createFfmpegResource(queue, args);
+  }
+
+  const { client, Quality } = await getYoutubeApi();
+  const video = await client.getInfo(track.url);
+  const stream = client.download(video, {
+    quality: Quality.HighestAudio,
+    filter: { hasAudio: true, hasVideo: false },
+    ...(seekSeconds > 0 ? { startTimeMs: Math.floor(seekSeconds * 1000) } : {}),
+  });
+  const needsProcessing = filters.length > 0 || queue.volume !== 1;
+
+  if (!needsProcessing) {
+    const probe = await demuxProbe(stream);
+    return createAudioResource(probe.stream, { inputType: probe.type });
+  }
+
+  const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vn"];
+  if (filters.length) args.push("-af", filters.join(","));
+  args.push("-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1");
+  return createFfmpegResource(queue, args, stream);
 }
 
 async function playCurrent(guild, seekSeconds = 0) {
@@ -595,7 +632,7 @@ async function handleQueue(interaction) {
     return;
   }
   const lines = queue.tracks.slice(0, 10).map((track, index) =>
-    `${index + 1}. [${track.title}](${track.url}) - ${track.duration}`
+    `${index + 1}. ${track.url ? `[${track.title}](${track.url})` : track.title} - ${track.duration}`
   );
   const embed = new EmbedBuilder()
     .setColor(0x5865F2)
@@ -815,11 +852,24 @@ async function start(guild) {
     throw new Error(`Nie znaleziono domyslnego kanalu glosowego ${defaultVoiceChannelId}.`);
   }
   await connectToChannel(guild, voiceChannel);
+  const tracks = getLocalMusicTracks();
+  if (tracks.length === 0) {
+    console.warn(`[music] Brak lokalnych utworów w ${localMusicDirectory}; dodaj pliki audio do folderu.`);
+    return;
+  }
+
+  const queue = getQueue(guild.id);
+  if (!queue.tracks.some((track) => track.loop)) {
+    queue.tracks.push(...tracks);
+  }
+  console.info(`[music] Zapętlam ${tracks.length} lokalnych utworów na kanale ${defaultVoiceChannelId}.`);
+  await playCurrent(guild);
 }
 
 module.exports = {
   buildTrackSearchQuery,
   createAudioFilters,
+  getLocalMusicTracks,
   getTrackUrl,
   handles,
   isSupportedNodeVersion,
