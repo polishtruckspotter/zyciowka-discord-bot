@@ -1,7 +1,13 @@
 const { spawn, spawnSync } = require("node:child_process");
 const { createReadStream, readdirSync } = require("node:fs");
+const fs = require("node:fs/promises");
 const path = require("node:path");
 const { pipeline } = require("node:stream");
+const {
+  calculateContainerCpuPercent,
+  exceedsCpuLimit,
+  readContainerCpuSnapshot,
+} = require("./cpu-usage");
 const {
   joinVoiceChannel,
   createAudioPlayer,
@@ -19,11 +25,15 @@ const {
   SlashCommandBuilder,
   ChannelType,
   MessageFlags,
+  PermissionFlagsBits,
 } = require("discord.js");
 
 const queues = new Map();
 const defaultVoiceChannelId = "1561435547753521315";
 const localMusicDirectory = path.join(__dirname, "..", "music_downloads");
+const cpuGuardStatePath = path.join(__dirname, "..", "data", "music-cpu-guard.json");
+const cpuGuardLimitPercent = 35;
+const cpuGuardIntervalMs = 10_000;
 const audioExtensions = new Set([".aac", ".aiff", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm", ".wma"]);
 let youtubeApiPromise;
 const autocompleteCache = new Map();
@@ -33,7 +43,7 @@ const autocompleteCacheLimit = 100;
 const autocompleteResponseDeadlineMs = 1_500;
 const voiceCommands = new Set([
   "play", "join", "skip", "stop", "queue", "pause", "resume", "leave",
-  "diag", "eq", "volume", "bass", "tone",
+  "diag", "eq", "volume", "bass", "tone", "musicguard",
 ]);
 const equalizerPresets = {
   off: { name: "Bez efektu", filter: "" },
@@ -69,12 +79,22 @@ function getQueue(guildId) {
       requestedByUserId: null,
       requestedChannelId: null,
       expectedChannelId: null,
+      cpuGuardTripped: false,
+      cpuGuardReason: null,
+      cpuUsagePercent: null,
+      cpuUsageSnapshot: null,
+      cpuGuardTimer: null,
+      cpuGuardLastWarningAt: 0,
+      cpuGuardInitialization: null,
+      cpuGuardStarted: false,
     });
   }
   return queues.get(guildId);
 }
 
 function removeQueue(guildId) {
+  const queue = queues.get(guildId);
+  if (queue?.cpuGuardTimer) clearTimeout(queue.cpuGuardTimer);
   queues.delete(guildId);
 }
 
@@ -127,6 +147,11 @@ function mergeCommands(commands) {
         option.setName("poziom").setDescription("Wzmocnienie basu od 0 do 20").setMinValue(0).setMaxValue(20),
       ),
     new SlashCommandBuilder().setName("tone").setDescription("Odtwarza ton testowy, aby sprawdzić dźwięk"),
+    new SlashCommandBuilder()
+      .setName("musicguard")
+      .setDescription("Zeruje blokadę muzyki nałożoną przez limit CPU")
+      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+      .addSubcommand((subcommand) => subcommand.setName("reset").setDescription("Ponownie włącza muzykę po sprawdzeniu limitu CPU")),
   ].map((command) => command.toJSON());
 
   return [...commands, ...musicCommands];
@@ -310,6 +335,134 @@ function clearAdvanceTimer(queue) {
   if (!queue.advanceTimer) return;
   clearTimeout(queue.advanceTimer);
   queue.advanceTimer = null;
+}
+
+async function readCpuGuardState() {
+  try {
+    const state = JSON.parse(await fs.readFile(cpuGuardStatePath, "utf8"));
+    if (state?.disabled !== true) throw new Error("Nieprawidłowy stan ochrony CPU.");
+    return state;
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function writeCpuGuardState(state) {
+  await fs.mkdir(path.dirname(cpuGuardStatePath), { recursive: true });
+  const temporaryPath = `${cpuGuardStatePath}.${process.pid}.tmp`;
+  await fs.writeFile(temporaryPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  await fs.rename(temporaryPath, cpuGuardStatePath);
+}
+
+async function stopForCpuGuard(guild, queue, reason, percent = null) {
+  if (!queue.cpuGuardTripped) {
+    queue.cpuGuardTripped = true;
+    queue.cpuGuardReason = reason;
+    queue.cpuGuardLastWarningAt = Date.now();
+    try {
+      await writeCpuGuardState({
+        disabled: true,
+        guildId: guild.id,
+        reason,
+        usagePercent: percent,
+        triggeredAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error("[cpu-guard] Nie udało się zapisać trwałej blokady muzyki:", error);
+    }
+    console.warn(
+      `[cpu-guard] Wyłączam muzykę na tym serwerze: ${reason}${percent === null ? "" : ` (${percent.toFixed(1)}% CPU)`}. Użyj /musicguard reset dopiero po zmniejszeniu obciążenia.`,
+    );
+  }
+
+  clearAdvanceTimer(queue);
+  queue.tracks = [];
+  stopFfmpeg(queue.ffmpegProcess);
+  queue.ffmpegProcess = null;
+  queue.restarting = true;
+  queue.player?.stop(true);
+  queue.restarting = false;
+  queue.nowPlaying = null;
+  queue.resource = null;
+  queue.playing = false;
+}
+
+async function initializeCpuGuard(guild, queue) {
+  if (!queue.cpuGuardInitialization) {
+    queue.cpuGuardInitialization = (async () => {
+      try {
+        const savedGuardState = await readCpuGuardState();
+        if (savedGuardState) {
+          queue.cpuGuardTripped = true;
+          queue.cpuGuardReason = savedGuardState.reason ?? "wcześniejsze przekroczenie limitu CPU";
+        }
+      } catch (error) {
+        console.error("[cpu-guard] Nie udało się odczytać trwałej blokady CPU; muzyka zostanie bezpiecznie wyłączona:", error);
+        await stopForCpuGuard(guild, queue, `nie można odczytać stanu ochrony CPU: ${error.message}`);
+      }
+      if (!queue.cpuGuardStarted) await startCpuGuard(guild, queue);
+    })();
+  }
+  await queue.cpuGuardInitialization;
+}
+
+function scheduleCpuGuardSample(guild, queue) {
+  if (queue.cpuGuardTimer || queues.get(guild.id) !== queue) return;
+  queue.cpuGuardTimer = setTimeout(() => {
+    queue.cpuGuardTimer = null;
+    sampleCpuUsage(guild, queue).catch((error) => {
+      console.error("[cpu-guard] Błąd pomiaru CPU:", error);
+    });
+  }, cpuGuardIntervalMs);
+  queue.cpuGuardTimer.unref?.();
+}
+
+async function sampleCpuUsage(guild, queue) {
+  if (queues.get(guild.id) !== queue) return;
+  try {
+    const current = await readContainerCpuSnapshot();
+    if (queue.cpuUsageSnapshot) {
+      const percent = calculateContainerCpuPercent(queue.cpuUsageSnapshot, current);
+      queue.cpuUsagePercent = percent;
+      if (exceedsCpuLimit(percent, cpuGuardLimitPercent)) {
+        if (!queue.cpuGuardTripped) {
+          await stopForCpuGuard(guild, queue, `zużycie CPU osiągnęło limit ${cpuGuardLimitPercent}%`, percent);
+        } else if (Date.now() - queue.cpuGuardLastWarningAt >= 60_000) {
+          queue.cpuGuardLastWarningAt = Date.now();
+          console.warn(`[cpu-guard] CPU nadal wynosi ${percent.toFixed(1)}% po wyłączeniu muzyki; obciążenie pochodzi z innych zadań lub procesów.`);
+        }
+      }
+    }
+    queue.cpuUsageSnapshot = current;
+  } catch (error) {
+    if (!queue.cpuGuardTripped) {
+      await stopForCpuGuard(guild, queue, `nie można odczytać limitu CPU kontenera: ${error.message}`);
+    } else if (Date.now() - queue.cpuGuardLastWarningAt >= 60_000) {
+      queue.cpuGuardLastWarningAt = Date.now();
+      console.error("[cpu-guard] Nie można odczytać bieżącego zużycia CPU:", error);
+    }
+  } finally {
+    scheduleCpuGuardSample(guild, queue);
+  }
+}
+
+async function startCpuGuard(guild, queue) {
+  if (queue.cpuGuardStarted) return;
+  queue.cpuGuardStarted = true;
+  if (queue.cpuGuardTimer) clearTimeout(queue.cpuGuardTimer);
+  queue.cpuGuardTimer = null;
+  try {
+    queue.cpuUsageSnapshot = await readContainerCpuSnapshot();
+  } catch (error) {
+    if (process.platform !== "linux") {
+      console.warn(`[cpu-guard] Brak pomiaru cgroup na ${process.platform}; ochrona CPU jest niedostępna.`);
+      return false;
+    }
+    await stopForCpuGuard(guild, queue, `nie można odczytać limitu CPU kontenera: ${error.message}`);
+  }
+  scheduleCpuGuardSample(guild, queue);
+  return true;
 }
 
 function scheduleNextTrack(guild, queue, delayMs = 0) {
@@ -714,12 +867,20 @@ async function handleVoiceStateUpdate(oldState, newState) {
 
 async function handlePlay(interaction) {
   await interaction.deferReply();
+  const queue = getQueue(interaction.guildId);
+  queue.guild = interaction.guild;
+  await initializeCpuGuard(interaction.guild, queue);
+  if (queue.cpuGuardTripped) {
+    await interaction.editReply({
+      content: "Muzyka jest zablokowana przez ochronę CPU. Administrator może użyć `/musicguard reset` po zmniejszeniu obciążenia serwera.",
+    });
+    return;
+  }
   const title = interaction.options.getString("utwor", true).trim();
   const artist = interaction.options.getString("wykonawca")?.trim() ?? "";
   const query = getYoutubeVideoId(title) ? title : buildTrackSearchQuery(title, artist);
   const track = await resolveTrack(query);
   await ensureConnection(interaction);
-  const queue = getQueue(interaction.guildId);
   const alreadyPlaying = queue.playing;
   queue.tracks.push(track);
 
@@ -832,6 +993,7 @@ async function handleDiagnostic(interaction) {
     `Kanał bota: ${connection?.joinConfig.channelId ? `<#${connection.joinConfig.channelId}>` : "brak"}`,
     `Odtwarzacz: ${queue.player?.state.status ?? "nieutworzony"}`,
     `Kolejka: ${queue.tracks.length}; utwór: ${queue.nowPlaying?.title ?? "brak"}`,
+    `Ochrona CPU: ${queue.cpuGuardTripped ? `muzyka zablokowana (${queue.cpuGuardReason ?? "limit"})` : "aktywna"}; ostatni pomiar: ${queue.cpuUsagePercent === null ? "oczekuje" : `${queue.cpuUsagePercent.toFixed(1)}% / ${cpuGuardLimitPercent}%`}`,
     `Głośność: ${Math.round(queue.volume * 100)}%; efekt: ${equalizerPresets[queue.effect]?.name ?? queue.effect}; bas: ${queue.bass}/20`,
     `Wyciszenie serwerowe bota: ${interaction.guild.members.me?.voice.serverMute ? "TAK" : "nie"}`,
     ...(queue.lastError ? [`Ostatni błąd audio: ${queue.lastError}`] : []),
@@ -916,6 +1078,12 @@ async function handleBass(interaction) {
 async function handleTone(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const queue = getQueue(interaction.guildId);
+  queue.guild = interaction.guild;
+  await initializeCpuGuard(interaction.guild, queue);
+  if (queue.cpuGuardTripped) {
+    await interaction.editReply({ content: "Odtwarzanie testowe jest zablokowane przez ochronę CPU." });
+    return;
+  }
   if (queue.playing || queue.tracks.length) {
     await interaction.editReply({ content: "Zatrzymaj bieżący utwór przed uruchomieniem testu dźwięku." });
     return;
@@ -953,6 +1121,25 @@ async function handleTone(interaction) {
   await interaction.editReply({ content: "Odtwarzam 5-sekundowy ton testowy na kanale głosowym." });
 }
 
+async function handleMusicGuardReset(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+    await interaction.editReply("Tylko administrator z uprawnieniem Zarządzaj serwerem może zresetować ochronę CPU.");
+    return;
+  }
+
+  try {
+    await fs.unlink(cpuGuardStatePath);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const queue = getQueue(interaction.guildId);
+  queue.cpuGuardTripped = false;
+  queue.cpuGuardReason = null;
+  await start(interaction.guild);
+  await interaction.editReply("Ochrona CPU została zresetowana. Monitor sprawdzi obciążenie i wyłączy muzykę ponownie, jeśli osiągnie 35%.");
+}
+
 async function handleInteraction(interaction) {
   try {
     switch (interaction.commandName) {
@@ -969,6 +1156,7 @@ async function handleInteraction(interaction) {
       case "volume": await handleVolume(interaction); break;
       case "bass": await handleBass(interaction); break;
       case "tone": await handleTone(interaction); break;
+      case "musicguard": await handleMusicGuardReset(interaction); break;
     }
   } catch (error) {
     console.error("[music] Blad komendy:", error);
@@ -982,6 +1170,14 @@ async function handleInteraction(interaction) {
 }
 
 async function start(guild) {
+  const queue = getQueue(guild.id);
+  queue.guild = guild;
+  await initializeCpuGuard(guild, queue);
+  if (queue.cpuGuardTripped) {
+    console.warn(`[cpu-guard] Automatyczna muzyka pozostaje wyłączona. Użyj /musicguard reset po sprawdzeniu obciążenia.`);
+    return;
+  }
+
   const voiceChannel = await guild.channels.fetch(defaultVoiceChannelId);
   if (!voiceChannel || ![ChannelType.GuildVoice, ChannelType.GuildStageVoice].includes(voiceChannel.type)) {
     throw new Error(`Nie znaleziono domyslnego kanalu glosowego ${defaultVoiceChannelId}.`);
@@ -993,7 +1189,6 @@ async function start(guild) {
     return;
   }
 
-  const queue = getQueue(guild.id);
   if (!queue.tracks.some((track) => track.loop)) {
     queue.tracks.push(...tracks);
   }

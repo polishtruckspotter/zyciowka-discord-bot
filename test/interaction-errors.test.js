@@ -14,6 +14,19 @@ test("formats Discord API errors with their useful reason and code", () => {
   );
 });
 
+test("formats nested validation errors instead of leaving a generic combined error", () => {
+  const error = new Error("Received one or more errors");
+  error.errors = [
+    ["embeds", new Error("Invalid Form Body")],
+    ["files", new Error("Expected a valid file path")],
+  ];
+
+  assert.equal(
+    formatInteractionError(error),
+    "Received one or more errors — szczegóły: embeds: Invalid Form Body; files: Expected a valid file path",
+  );
+});
+
 test("formats errors without a message safely", () => {
   assert.equal(formatInteractionError({ name: "TypeError", code: "EIO" }), "kod EIO");
   assert.equal(formatInteractionError({}), "Nieznany błąd.");

@@ -153,13 +153,16 @@ test("diagnostic accepts only Node versions supported by the music extractor", (
 
 test("registers music diagnostics and audio controls as slash commands", () => {
   const commands = mergeCommands([]);
-  for (const name of ["diag", "eq", "tone", "volume", "bass"]) {
+  for (const name of ["diag", "eq", "tone", "volume", "bass", "musicguard"]) {
     assert.ok(commands.some((command) => command.name === name), `missing /${name}`);
     assert.equal(handles(name), true);
   }
 
   const eqCommand = commands.find((command) => command.name === "eq");
   assert.ok(eqCommand.options[0].choices.some((choice) => choice.value === "nightcore"));
+  const cpuGuardCommand = commands.find((command) => command.name === "musicguard");
+  assert.equal(cpuGuardCommand.default_member_permissions !== undefined, true);
+  assert.equal(cpuGuardCommand.options[0].name, "reset");
 });
 
 test("builds FFmpeg filters from the selected equalizer preset and bass level", () => {
