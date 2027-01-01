@@ -1,6 +1,23 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { reportInteractionError } = require("../src/interaction-errors");
+const { formatInteractionError, reportInteractionError } = require("../src/interaction-errors");
+
+test("formats Discord API errors with their useful reason and code", () => {
+  assert.equal(
+    formatInteractionError({
+      message: "DiscordAPIError[50013]: Missing Permissions",
+      rawError: { message: "Missing Permissions" },
+      code: 50013,
+      status: 403,
+    }),
+    "DiscordAPIError[50013]: Missing Permissions — HTTP 403",
+  );
+});
+
+test("formats errors without a message safely", () => {
+  assert.equal(formatInteractionError({ name: "TypeError", code: "EIO" }), "kod EIO");
+  assert.equal(formatInteractionError({}), "Nieznany błąd.");
+});
 
 test("expired autocomplete errors never call chat-only reply methods", async () => {
   let replyCalls = 0;
@@ -41,4 +58,24 @@ test("chat command errors still receive an ephemeral reply", async () => {
     content: "Nie udało się wykonać tej czynności: test error",
     ephemeral: true,
   });
+});
+
+test("chat command errors expose Discord API details to the user", async () => {
+  let replyPayload;
+  const interaction = {
+    isAutocomplete: () => false,
+    deferred: false,
+    replied: false,
+    async reply(payload) {
+      replyPayload = payload;
+    },
+  };
+
+  await reportInteractionError(
+    interaction,
+    Object.assign(new Error("Missing Permissions"), { code: 50013, status: 403 }),
+    { error() {} },
+  );
+
+  assert.match(replyPayload.content, /Missing Permissions.*50013.*403/);
 });

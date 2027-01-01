@@ -2806,18 +2806,16 @@ async function handleSetupCommand(interaction) {
       PermissionFlagsBits.AttachFiles,
     ];
     const channels = [panelChannel, requestsChannel, publicationChannel];
-    if (channels.some((channel) => !botMember.permissionsIn(channel).has(requiredPermissions))) {
-      await interaction.editReply({ content: "Bot potrzebuje uprawnień Wyświetlanie kanału, Wysyłanie wiadomości, Osadzanie linków i Załączanie plików na wszystkich trzech kanałach." });
+    const channelsMissingPermissions = channels.filter(
+      (channel) => !botMember.permissionsIn(channel).has(requiredPermissions),
+    );
+    if (channelsMissingPermissions.length) {
+      await interaction.editReply({
+        content: `Botowi brakuje uprawnień Wyświetlanie kanału, Wysyłanie wiadomości, Osadzanie linków lub Załączanie plików na: ${channelsMissingPermissions.join(", ")}.`,
+      });
       return;
     }
 
-    await updateWebhookConfig(interaction.guildId, {
-      mafiaConfig: {
-        panelChannelId: panelChannel.id,
-        requestsChannelId: requestsChannel.id,
-        publicationChannelId: publicationChannel.id,
-      },
-    });
     const embed = new EmbedBuilder()
       .setColor(0x5865f2)
       .setTitle("Rejestracja mafii")
@@ -2827,11 +2825,25 @@ async function handleSetupCommand(interaction) {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId("mafia:create").setLabel("Zgłoś mafię").setStyle(ButtonStyle.Primary),
     );
-    await panelChannel.send({
+    const panelMessage = await panelChannel.send({
       embeds: [embed],
       files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapFileName })],
       components: [row],
     });
+    try {
+      await updateWebhookConfig(interaction.guildId, {
+        mafiaConfig: {
+          panelChannelId: panelChannel.id,
+          requestsChannelId: requestsChannel.id,
+          publicationChannelId: publicationChannel.id,
+        },
+      });
+    } catch (error) {
+      await panelMessage.delete().catch((cleanupError) => {
+        console.error("Nie udało się usunąć panelu mafii po błędzie zapisu konfiguracji:", cleanupError);
+      });
+      throw new Error(`Panel został wysłany, ale zapis konfiguracji mafii nie powiódł się: ${error.message}`, { cause: error });
+    }
     await interaction.editReply({
       content: `Panel mafii opublikowano na ${panelChannel}; zgłoszenia trafią na ${requestsChannel}, a zaakceptowane mafie na ${publicationChannel}.`,
     });
