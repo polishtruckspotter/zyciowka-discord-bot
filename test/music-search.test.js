@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { PassThrough, Writable } = require("node:stream");
 const test = require("node:test");
+const { createMusicSettings } = require("../src/music-settings");
 const {
   advanceQueueTrack,
   buildTrackSearchQuery,
@@ -18,6 +19,22 @@ const {
   pipeAudioInput,
   respondToAutocomplete,
 } = require("../src/music");
+
+test("music volume defaults to 20 percent and persists separately for each server", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "discord-music-settings-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settingsPath = path.join(directory, "music-volume.json");
+  const settings = createMusicSettings(settingsPath);
+
+  assert.equal(settings.getVolume("guild-one"), 0.2);
+  settings.setVolume("guild-one", 0.35);
+  settings.setVolume("guild-two", 0);
+
+  const reloadedSettings = createMusicSettings(settingsPath);
+  assert.equal(reloadedSettings.getVolume("guild-one"), 0.35);
+  assert.equal(reloadedSettings.getVolume("guild-two"), 0);
+  assert.equal(reloadedSettings.getVolume("guild-three"), 0.2);
+});
 
 test("maps YouTube search results to unique Discord choices", () => {
   const choices = createTrackChoices([

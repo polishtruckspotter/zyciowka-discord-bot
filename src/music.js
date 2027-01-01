@@ -8,6 +8,7 @@ const {
   exceedsCpuLimit,
   readContainerCpuSnapshot,
 } = require("./cpu-usage");
+const { createMusicSettings } = require("./music-settings");
 const {
   joinVoiceChannel,
   createAudioPlayer,
@@ -29,6 +30,7 @@ const {
 } = require("discord.js");
 
 const queues = new Map();
+const musicSettings = createMusicSettings();
 const defaultVoiceChannelId = "1561435547753521315";
 const localMusicDirectory = path.join(__dirname, "..", "music_downloads");
 const cpuGuardStatePath = path.join(__dirname, "..", "data", "music-cpu-guard.json");
@@ -68,7 +70,7 @@ function getQueue(guildId) {
       player: null,
       connection: null,
       playing: false,
-      volume: 1,
+      volume: musicSettings.getVolume(guildId),
       bass: 0,
       effect: "off",
       resource: null,
@@ -1047,11 +1049,13 @@ async function handleVolume(interaction) {
     } else if (queue.playing) {
       await restartCurrentTrack(queue);
     }
-    await interaction.editReply({ content: `Głośność ustawiona na **${level}%**.` });
+    musicSettings.setVolume(interaction.guildId, queue.volume);
   } catch (error) {
     queue.volume = previousVolume;
+    if (queue.resource?.volume) queue.resource.volume.setVolume(previousVolume);
     throw error;
   }
+  await interaction.editReply({ content: `Głośność ustawiona na **${level}%**.` });
 }
 
 async function handleBass(interaction) {
