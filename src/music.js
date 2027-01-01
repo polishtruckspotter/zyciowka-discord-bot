@@ -25,6 +25,11 @@ const defaultVoiceChannelId = "1561435547753521315";
 const localMusicDirectory = path.join(__dirname, "..", "music_downloads");
 const audioExtensions = new Set([".aac", ".aiff", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm", ".wma"]);
 let youtubeApiPromise;
+const autocompleteCache = new Map();
+const autocompleteRequests = new Map();
+const autocompleteCacheTtlMs = 30_000;
+const autocompleteCacheLimit = 100;
+const autocompleteResponseDeadlineMs = 1_500;
 const voiceCommands = new Set([
   "play", "join", "skip", "stop", "queue", "pause", "resume", "leave",
   "diag", "eq", "volume", "bass", "tone",
@@ -208,6 +213,55 @@ function createTrackChoices(results) {
   return choices;
 }
 
+function getAutocompleteChoices(query) {
+  const cached = autocompleteCache.get(query);
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.choices);
+  if (cached) autocompleteCache.delete(query);
+  if (autocompleteRequests.has(query)) return autocompleteRequests.get(query);
+
+  const request = (async () => {
+    try {
+      const { client, SearchType } = await getYoutubeApi();
+      const results = await client.search(query, { limit: 10, type: SearchType.Video });
+      const choices = createTrackChoices(results);
+      if (autocompleteCache.size >= autocompleteCacheLimit) {
+        const oldestQuery = autocompleteCache.keys().next().value;
+        if (oldestQuery !== undefined) autocompleteCache.delete(oldestQuery);
+      }
+      autocompleteCache.set(query, { choices, expiresAt: Date.now() + autocompleteCacheTtlMs });
+      return choices;
+    } catch (error) {
+      console.warn(`[music] Nie udało się wyszukać podpowiedzi dla /play: ${error.message}`);
+      return [];
+    } finally {
+      autocompleteRequests.delete(query);
+    }
+  })();
+  autocompleteRequests.set(query, request);
+  return request;
+}
+
+async function respondToAutocomplete(interaction, choicesPromise, deadlineMs = autocompleteResponseDeadlineMs) {
+  let timeout;
+  try {
+    const choices = await Promise.race([
+      choicesPromise,
+      new Promise((resolve) => {
+        timeout = setTimeout(() => resolve([]), deadlineMs);
+      }),
+    ]);
+    await interaction.respond(choices);
+  } catch (error) {
+    if (error.code === 10062) {
+      console.warn("[music] Discord wygasił interakcję autouzupełniania przed odpowiedzią.");
+      return;
+    }
+    throw error;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
 function createAudioFilters(queue) {
   const filters = [];
   const effectFilter = equalizerPresets[queue.effect]?.filter;
@@ -270,17 +324,7 @@ async function handleAutocomplete(interaction) {
     await interaction.respond([]);
     return;
   }
-
-  let choices;
-  try {
-    const { client, SearchType } = await getYoutubeApi();
-    const results = await client.search(query, { limit: 10, type: SearchType.Video });
-    choices = createTrackChoices(results);
-  } catch (error) {
-    console.warn(`[music] Nie udało się wyszukać podpowiedzi dla /play: ${error.message}`);
-    choices = [];
-  }
-  await interaction.respond(choices);
+  await respondToAutocomplete(interaction, getAutocompleteChoices(query));
 }
 
 async function resolveTrack(query) {
@@ -906,6 +950,7 @@ module.exports = {
   createAudioFilters,
   getLocalMusicTracks,
   getTrackUrl,
+  respondToAutocomplete,
   handles,
   isSupportedNodeVersion,
   mergeCommands,

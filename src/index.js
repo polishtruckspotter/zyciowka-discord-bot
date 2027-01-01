@@ -36,6 +36,7 @@ const { createFictionalRpCardImage } = requireLocal("fictional-rp-card");
 const { createWeaponPermitCardImage } = requireLocal("weapon-permit-card");
 const { getRecruitmentStyleIndicator } = require("./recruitment-ai-detector");
 const { formatAiChannelReferences } = require("./channel-references");
+const { reportInteractionError } = require("./interaction-errors");
 const { replaceRole } = require("./role-change");
 const music = require("./music");
 const { loadToken } = require("./config");
@@ -7554,21 +7555,7 @@ client.on("interactionCreate", async (interaction) => {
       await handleModal(interaction);
     }
   } catch (error) {
-    console.error("Błąd obsługi interakcji Discord:", error);
-    const content = `Nie udało się wykonać tej czynności: ${error.message}`;
-    if (interaction.deferred) {
-      await interaction.editReply({ content }).catch((replyError) => {
-        console.error("Nie udało się poinformować użytkownika o błędzie:", replyError);
-      });
-    } else if (interaction.replied) {
-      await interaction.followUp({ content, ephemeral: true }).catch((replyError) => {
-        console.error("Nie udało się poinformować użytkownika o błędzie:", replyError);
-      });
-    } else {
-      await interaction.reply({ content, ephemeral: true }).catch((replyError) => {
-        console.error("Nie udało się poinformować użytkownika o błędzie:", replyError);
-      });
-    }
+    await reportInteractionError(interaction, error);
   }
 });
 

@@ -13,6 +13,7 @@ const {
   handles,
   isSupportedNodeVersion,
   mergeCommands,
+  respondToAutocomplete,
 } = require("../src/music");
 
 test("maps YouTube search results to unique Discord choices", () => {
@@ -65,6 +66,25 @@ test("repeats completed local tracks but drops a failed track", () => {
   assert.deepEqual(playlist, [second, first]);
   assert.equal(advanceQueueTrack(playlist, second), true);
   assert.deepEqual(playlist, [first]);
+});
+
+test("autocomplete returns before its deadline and tolerates expired interactions", async () => {
+  let receivedChoices;
+  await respondToAutocomplete(
+    { respond: async (choices) => { receivedChoices = choices; } },
+    new Promise(() => {}),
+    5,
+  );
+  assert.deepEqual(receivedChoices, []);
+
+  await assert.doesNotReject(respondToAutocomplete(
+    {
+      respond: async () => {
+        throw Object.assign(new Error("Unknown interaction"), { code: 10062 });
+      },
+    },
+    Promise.resolve([]),
+  ));
 });
 
 test("/play accepts autocomplete on its required song option", () => {
