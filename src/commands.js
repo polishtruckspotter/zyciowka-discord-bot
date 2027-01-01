@@ -142,10 +142,20 @@ const mafiaRegistrationCommand = new SlashCommandBuilder()
         option
           .setName("lokalizacja")
           .setDescription("Numer lokalizacji mafii z mapy.")
-          .addChoices(...Array.from({ length: 9 }, (_, index) => ({ name: String(index + 1), value: index + 1 })))
+          .addChoices(...Array.from({ length: 14 }, (_, index) => ({ name: String(index + 1), value: index + 1 })))
           .setRequired(true),
       ),
   );
+
+const resetCommand = new SlashCommandBuilder()
+  .setName("reset")
+  .setDescription("Resetuje dane serwera.")
+  .addSubcommand((subcommand) =>
+    subcommand
+      .setName("mafia")
+      .setDescription("Usuwa rejestracje i publikacje wszystkich mafii na serwerze."),
+  )
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
 
 const closeCommand = new SlashCommandBuilder()
   .setName("close")
@@ -194,6 +204,9 @@ const setupCommand = new SlashCommandBuilder()
       )
       .addRoleOption((option) =>
         option.setName("rola-personelu").setDescription("Rola, która może widzieć i obsługiwać tickety.").setRequired(true),
+      )
+      .addRoleOption((option) =>
+        option.setName("rola-wspolpracy").setDescription("Opcjonalna rola opiekunów ticketów współpracy.").setRequired(false),
       ),
   )
   .addSubcommand((subcommand) =>
@@ -315,6 +328,7 @@ const commands = [
   botKickCommand,
   vehicleRegistrationCommand,
   mafiaRegistrationCommand,
+  resetCommand,
   closeCommand,
   findRecordCommand,
   new SlashCommandBuilder()
