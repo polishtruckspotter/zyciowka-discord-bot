@@ -15,15 +15,15 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "dependencies": {
     "@discordjs/opus": "^0.11.0",
     "@discordjs/voice": "^0.19.2",
+    "@distube/ytdl-core": "^5.2.3",
     "@napi-rs/canvas": "^1.1.1",
     "discord.js": "^14.19.3",
     "dotenv": "^16.4.7",
-    "play-dl": "^1.9.7",
     "pm2": "^7.1.2"
   }
 }

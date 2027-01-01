@@ -1,37 +1,68 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { createAudioFilters, createTrackChoices, handles, mergeCommands } = require("../src/music");
+const {
+  buildTrackSearchQuery,
+  createAudioFilters,
+  createTrackChoices,
+  getTrackUrl,
+  handles,
+  isSupportedNodeVersion,
+  mergeCommands,
+} = require("../src/music");
 
 test("maps YouTube search results to unique Discord choices", () => {
   const choices = createTrackChoices([
-    { type: "video", title: "Get Lucky", channel: { name: "Daft Punk" }, url: "https://youtu.be/one" },
-    { type: "video", title: "Duplicate", url: "https://youtu.be/one" },
+    { type: "video", title: "Get Lucky", channel: { name: "Daft Punk" }, url: "https://youtu.be/ABCDEFGHIJK" },
+    { type: "video", title: "Duplicate", url: "https://youtu.be/ABCDEFGHIJK" },
     { type: "playlist", title: "Playlist", url: "https://youtube.com/playlist" },
-    { type: "video", title: "Instant Crush", url: "https://youtu.be/two" },
+    { type: "video", title: "Instant Crush", url: "https://youtu.be/LMNOPQRSTUV" },
   ]);
 
   assert.deepEqual(choices, [
-    { name: "Get Lucky — Daft Punk", value: "https://youtu.be/one" },
-    { name: "Instant Crush", value: "https://youtu.be/two" },
+    { name: "Get Lucky — Daft Punk", value: "https://www.youtube.com/watch?v=ABCDEFGHIJK" },
+    { name: "Instant Crush", value: "https://www.youtube.com/watch?v=LMNOPQRSTUV" },
   ]);
 });
 
 test("limits autocomplete choice names to Discord's 100-character limit", () => {
   const [choice] = createTrackChoices([
-    { type: "video", title: "x".repeat(120), url: "https://youtu.be/long" },
+    { type: "video", title: "x".repeat(120), url: "https://youtu.be/ABCDEFGHIJK" },
   ]);
 
   assert.equal(choice.name.length, 100);
-  assert.equal(choice.value, "https://youtu.be/long");
+  assert.equal(choice.value, "https://www.youtube.com/watch?v=ABCDEFGHIJK");
 });
 
 test("/play accepts autocomplete on its required song option", () => {
   const playCommand = mergeCommands([]).find((command) => command.name === "play");
   const songOption = playCommand.options[0];
+  const artistOption = playCommand.options[1];
 
   assert.equal(songOption.name, "utwor");
   assert.equal(songOption.required, true);
   assert.equal(songOption.autocomplete, true);
+  assert.equal(artistOption.name, "wykonawca");
+  assert.equal(artistOption.required, false);
+  assert.equal(artistOption.autocomplete, true);
+});
+
+test("builds a combined search query from title and artist fields", () => {
+  assert.equal(buildTrackSearchQuery(" Get Lucky ", " Daft Punk "), "Get Lucky Daft Punk");
+});
+
+test("uses the search-result URL when video metadata omits its URL", () => {
+  assert.equal(
+    getTrackUrl(undefined, "https://www.youtube.com/watch?v=CCHdMIEGaaM"),
+    "https://www.youtube.com/watch?v=CCHdMIEGaaM",
+  );
+});
+
+test("diagnostic accepts only Node versions supported by the music extractor", () => {
+  assert.equal(isSupportedNodeVersion("22.22.1"), false);
+  assert.equal(isSupportedNodeVersion("22.22.2"), true);
+  assert.equal(isSupportedNodeVersion("24.14.9"), false);
+  assert.equal(isSupportedNodeVersion("24.15.0"), true);
+  assert.equal(isSupportedNodeVersion("26.0.0"), true);
 });
 
 test("registers music diagnostics and audio controls as slash commands", () => {

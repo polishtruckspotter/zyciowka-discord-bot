@@ -4,7 +4,7 @@ Polskojęzyczny bot do weryfikacji członków i podstawowej moderacji serwera Di
 
 ## Wymagania
 
-- Node.js 22.12 lub nowszy (wymaganie `@discordjs/voice`)
+- Node.js 22.22.2+, 24.15.0+ lub 26+ (wymagania bibliotek muzycznych)
 - Aplikacja bota utworzona w [Discord Developer Portal](https://discord.com/developers/applications)
 - Bot zaproszony na serwer z uprawnieniami do używanych komend i nadawania roli
 
@@ -67,7 +67,7 @@ PM2 uruchamia bezpośrednio `src/index.js`. Używaj PM2 albo `npm start` jako na
 
 Bot jest procesem Discord Gateway, więc nie potrzebuje strony WWW ani otwartego portu.
 
-1. Utwórz serwer Node.js na Wispbyte i wybierz wersję Node.js 22.12 lub nowszą. Wersja 21.7.3 jest za stara dla używanej biblioteki głosowej.
+1. Utwórz serwer Node.js na Wispbyte i wybierz wersję Node.js 22.22.2 lub nowszą w linii 22, 24.15.0 lub nowszą w linii 24 albo 26+. Wersja 22.24.0 spełnia wymagania.
 2. Prześlij pliki projektu bezpośrednio do `/home/container`. Powinny się tam znajdować `package.json`, `package-lock.json`, `.env.example`, `src/` i `data/`. Nie przesyłaj `node_modules` ani lokalnego pliku `.env`.
 3. W ustawieniach zmiennych środowiskowych serwera dodaj:
    - `DISCORD_TOKEN` — token bota.
@@ -150,7 +150,7 @@ Aby uruchomić automatyczne logi, skonfiguruj gamepass tak, aby jego Discord web
 - Wskaźnik stylu AI w podaniach porównuje powtarzane zwroty, początki i treść odpowiedzi; nadal jest wyłącznie heurystyką, nie dowodem ani prawdopodobieństwem.
 - Odpowiedzi AI zamieniają rozpoznane nazwy kanałów na rzeczywiste oznaczenia `<#ID>` i odrzucają ID kanałów spoza widocznego zestawu.
 - W Pythonowym bocie `message.py` `/awansdegrad` wymaga uprawnienia Zarządzanie rolami i sprawdza hierarchię moderatora, bota oraz celu. Usunięto `/po-play`; `/skip` czeka na zakończenie bieżącego odtwarzania.
-- Node'owy `/play` (uruchamiany przez `npm start`) przyjmuje link albo wyszukuje YouTube po wykonawcy i tytule; wpisz tekst w polu `utwor` i wybierz podpowiedź. Nie wymaga plików muzycznych w repozytorium.
+- Node'owy `/play` (uruchamiany przez `npm start`) przyjmuje link albo wyszukuje YouTube po tytule i opcjonalnym wykonawcy; np. `/play utwor: Get Lucky wykonawca: Daft Punk`. Można też wpisać oba jako jeden tekst w polu `utwor` i wybrać podpowiedź. Nie wymaga plików muzycznych w repozytorium.
 - Node'owe komendy muzyczne są rejestrowane przy starcie. Po zmianie wersji lub komend zrestartuj bota; `/diag` pokazuje błędy środowiska audio. Komendy `/eq`, `/bass` i zmiana `/volume` podczas odtwarzania przebudowują strumień od bieżącego miejsca.
 - Pythonowy `/play` wyświetla prywatny, stronicowany wybór utworu. Lista obejmuje pliki z `music/` i `music_downloads/`; nowe pliki pojawiają się bez restartu bota. Wrzucaj pobrane pliki bezpośrednio do `music_downloads/`. Ścieżkę można zmienić zmienną `DOWNLOADED_MUSIC_FOLDER`. Obsługiwane formaty: MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WEBM, WMA i AIFF. To osobny bot (`message.py`) i jego pliki nie są używane przez Node'owego bota.
 

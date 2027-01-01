@@ -11,7 +11,6 @@ const {
   demuxProbe,
   StreamType,
 } = require("@discordjs/voice");
-const play = require("play-dl");
 const {
   EmbedBuilder,
   SlashCommandBuilder,
@@ -21,6 +20,7 @@ const {
 
 const queues = new Map();
 const defaultVoiceChannelId = "1561435547753521315";
+let youtubeApiPromise;
 const voiceCommands = new Set([
   "play", "join", "skip", "stop", "queue", "pause", "resume", "leave",
   "diag", "eq", "volume", "bass", "tone",
@@ -74,8 +74,14 @@ function mergeCommands(commands) {
       .addStringOption((option) =>
         option
           .setName("utwor")
-          .setDescription("Wpisz wykonawcę i tytuł, np. Daft Punk - Get Lucky, albo wklej URL")
+          .setDescription("Wpisz tytuł utworu albo wklej URL")
           .setRequired(true)
+          .setAutocomplete(true),
+      )
+      .addStringOption((option) =>
+        option
+          .setName("wykonawca")
+          .setDescription("Opcjonalny wykonawca, np. Daft Punk")
           .setAutocomplete(true),
       ),
     new SlashCommandBuilder().setName("join").setDescription("Dolacza do Twojego kanalu glosowego"),
@@ -118,18 +124,66 @@ function handles(commandName) {
   return voiceCommands.has(commandName);
 }
 
+function buildTrackSearchQuery(title, artist = "") {
+  return [title, artist].map((part) => part.trim()).filter(Boolean).join(" ");
+}
+
+function getYoutubeVideoId(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    let id;
+    if (host === "youtu.be") {
+      id = url.pathname.split("/").filter(Boolean)[0];
+    } else if (["youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"].includes(host)) {
+      id = url.searchParams.get("v") ?? url.pathname.match(/^\/(?:shorts|embed|live|v)\/([^/?]+)/)?.[1];
+    }
+    return id && /^[\w-]{11}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function getTrackUrl(videoUrl, fallbackUrl) {
+  const id = getYoutubeVideoId(videoUrl || fallbackUrl || "");
+  if (!id) {
+    throw new Error("Nie udało się uzyskać prawidłowego adresu URL utworu z YouTube.");
+  }
+  return `https://www.youtube.com/watch?v=${id}`;
+}
+
+function getYoutubeApi() {
+  if (!youtubeApiPromise) {
+    youtubeApiPromise = import("@distube/ytdl-core").then((api) => ({
+      client: new api.Ytdl(),
+      Quality: api.Quality,
+      SearchType: api.SearchType,
+    }));
+  }
+  return youtubeApiPromise;
+}
+
+function isSupportedNodeVersion(version) {
+  const [major, minor, patch] = version.split(".").map(Number);
+  return major >= 26
+    || (major === 24 && minor >= 15)
+    || (major === 22 && (minor > 22 || (minor === 22 && patch >= 2)));
+}
+
 function createTrackChoices(results) {
   const seenUrls = new Set();
   const choices = [];
   for (const video of results) {
-    if (video.type !== "video" || !video.url || seenUrls.has(video.url)) continue;
-    seenUrls.add(video.url);
+    if ((video.type && video.type !== "video") || !video.url) continue;
+    const value = getTrackUrl(video.url);
+    if (seenUrls.has(value)) continue;
+    seenUrls.add(value);
     const title = video.title || "Nieznany utwór";
-    const channelName = video.channel?.name;
+    const channelName = video.author?.name || video.channel?.name;
     const name = channelName ? `${title} — ${channelName}` : title;
     choices.push({
       name: name.length > 100 ? `${name.slice(0, 97)}...` : name,
-      value: video.url,
+      value,
     });
     if (choices.length === 10) break;
   }
@@ -153,16 +207,19 @@ function stopFfmpeg(ffmpeg) {
 async function handleAutocomplete(interaction) {
   if (interaction.commandName !== "play") return;
   const focusedOption = interaction.options.getFocused(true);
-  if (focusedOption.name !== "utwor") return;
-  const query = focusedOption.value.trim();
-  if (query.length < 2 || play.yt_validate(query) === "video") {
+  if (!["utwor", "wykonawca"].includes(focusedOption.name)) return;
+  const song = interaction.options.getString("utwor") ?? (focusedOption.name === "utwor" ? focusedOption.value : "");
+  const artist = interaction.options.getString("wykonawca") ?? (focusedOption.name === "wykonawca" ? focusedOption.value : "");
+  const query = buildTrackSearchQuery(song, artist);
+  if (query.length < 2 || getYoutubeVideoId(song)) {
     await interaction.respond([]);
     return;
   }
 
   let choices;
   try {
-    const results = await play.search(query, { limit: 10, source: { youtube: "video" } });
+    const { client, SearchType } = await getYoutubeApi();
+    const results = await client.search(query, { limit: 10, type: SearchType.Video });
     choices = createTrackChoices(results);
   } catch (error) {
     console.warn(`[music] Nie udało się wyszukać podpowiedzi dla /play: ${error.message}`);
@@ -172,23 +229,29 @@ async function handleAutocomplete(interaction) {
 }
 
 async function resolveTrack(query) {
-  const validated = play.yt_validate(query);
-  let video;
+  const { client, SearchType } = await getYoutubeApi();
+  let url = getYoutubeVideoId(query) ? getTrackUrl(query) : null;
+  let fallbackTitle = query;
 
-  if (validated === "video") {
-    video = await play.video_info(query);
-  } else {
-    const results = await play.search(query, { limit: 1, source: { youtube: "video" } });
-    if (!results.length) {
+  if (!url) {
+    const results = await client.search(query, { limit: 1, type: SearchType.Video });
+    const result = results.find((entry) => entry.url);
+    if (!result) {
       throw new Error("Nie znaleziono utworu.");
     }
-    video = await play.video_info(results[0].url);
+    url = getTrackUrl(result.url);
+    fallbackTitle = result.title || query;
   }
 
+  const video = await client.getInfo(url);
+  const durationSeconds = video.videoDetails.lengthSeconds;
+  const duration = Number.isFinite(durationSeconds)
+    ? `${Math.floor(durationSeconds / 60)}:${String(durationSeconds % 60).padStart(2, "0")}`
+    : "?";
   return {
-    title: video.video_details.title || "Nieznany utwor",
-    url: video.video_details.url,
-    duration: video.video_details.durationRaw || "?"
+    title: video.videoDetails.title || fallbackTitle || "Nieznany utwor",
+    url: getTrackUrl(video.videoDetails.url, url),
+    duration,
   };
 }
 
@@ -221,12 +284,18 @@ function ensurePlayer(guild, queue) {
 }
 
 async function createTrackResource(queue, track, seekSeconds = 0) {
-  const stream = await play.stream(track.url, seekSeconds > 0 ? { seek: seekSeconds } : {});
+  const { client, Quality } = await getYoutubeApi();
+  const video = await client.getInfo(track.url);
+  const stream = client.download(video, {
+    quality: Quality.HighestAudio,
+    filter: { hasAudio: true, hasVideo: false },
+    ...(seekSeconds > 0 ? { startTimeMs: Math.floor(seekSeconds * 1000) } : {}),
+  });
   const filters = createAudioFilters(queue);
   const needsProcessing = filters.length > 0 || queue.volume !== 1;
 
   if (!needsProcessing) {
-    const probe = await demuxProbe(stream.stream);
+    const probe = await demuxProbe(stream);
     return createAudioResource(probe.stream, { inputType: probe.type });
   }
 
@@ -258,13 +327,13 @@ async function createTrackResource(queue, track, seekSeconds = 0) {
     });
   } catch (error) {
     queue.lastError = error.message;
-    stream.stream.destroy();
+    stream.destroy();
     ffmpeg.kill();
     throw new Error(`Nie można uruchomić FFmpeg dla efektów audio: ${error.message}`);
   }
   queue.ffmpegProcess = ffmpeg;
-  stream.stream.on("error", (error) => ffmpeg.stdin.destroy(error));
-  stream.stream.pipe(ffmpeg.stdin);
+  stream.on("error", (error) => ffmpeg.stdin.destroy(error));
+  stream.pipe(ffmpeg.stdin);
   try {
     const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
     resource.volume.setVolume(queue.volume);
@@ -475,7 +544,9 @@ async function handleVoiceStateUpdate(oldState, newState) {
 
 async function handlePlay(interaction) {
   await interaction.deferReply();
-  const query = interaction.options.getString("utwor", true).trim();
+  const title = interaction.options.getString("utwor", true).trim();
+  const artist = interaction.options.getString("wykonawca")?.trim() ?? "";
+  const query = getYoutubeVideoId(title) ? title : buildTrackSearchQuery(title, artist);
   const track = await resolveTrack(query);
   await ensureConnection(interaction);
   const queue = getQueue(interaction.guildId);
@@ -571,8 +642,7 @@ async function handleDiagnostic(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const queue = getQueue(interaction.guildId);
   const connection = getVoiceConnection(interaction.guildId);
-  const nodeVersion = process.versions.node.split(".").map(Number);
-  const nodeSupported = nodeVersion[0] > 22 || (nodeVersion[0] === 22 && nodeVersion[1] >= 12);
+  const nodeSupported = isSupportedNodeVersion(process.versions.node);
   const ffmpeg = spawnSync("ffmpeg", ["-version"], { encoding: "utf8", timeout: 3_000 });
   const ffmpegVersion = ffmpeg.status === 0 ? ffmpeg.stdout.match(/ffmpeg version ([^\s]+)/)?.[1] : null;
   let opusAvailable = true;
@@ -583,7 +653,7 @@ async function handleDiagnostic(interaction) {
   }
 
   const lines = [
-    `${nodeSupported ? "OK" : "FAIL"} Node.js ${process.versions.node} (wymagane >=22.12.0)`,
+    `${nodeSupported ? "OK" : "FAIL"} Node.js ${process.versions.node} (wymagane 22.22.2+, 24.15.0+ lub 26+)`,
     `${opusAvailable ? "OK" : "FAIL"} @discordjs/opus ${opusAvailable ? "jest zainstalowany" : "brak enkodera Opus"}`,
     `${ffmpegVersion ? "OK" : "FAIL"} FFmpeg ${ffmpegVersion || "brak w PATH"}`,
     `Połączenie głosowe: ${connection?.state.status ?? "brak"}`,
@@ -748,8 +818,11 @@ async function start(guild) {
 }
 
 module.exports = {
+  buildTrackSearchQuery,
   createAudioFilters,
+  getTrackUrl,
   handles,
+  isSupportedNodeVersion,
   mergeCommands,
   handleAutocomplete,
   handleInteraction,
