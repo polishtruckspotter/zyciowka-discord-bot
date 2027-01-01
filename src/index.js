@@ -6986,8 +6986,21 @@ client.once("ready", async () => {
     music.start(guild).catch((error) => console.error("[music] Nie udało się uruchomić muzyki:", error.message));
 
     const route = Routes.applicationGuildCommands(process.env.CLIENT_ID, commandGuildId);
-    await rest.put(route, { body: allCommands });
-    console.info(`Zarejestrowano ${allCommands.length} komend slash na serwerze ${commandGuildId}.`);
+    const registeredCommands = await rest.put(route, { body: allCommands });
+    if (!Array.isArray(registeredCommands)) {
+      throw new Error("Discord nie zwrócił listy zarejestrowanych komend.");
+    }
+    const registeredNames = registeredCommands.map((command) => command.name).sort();
+    const expectedNames = allCommands.map((command) => command.name).sort();
+    const missingNames = expectedNames.filter((name) => !registeredNames.includes(name));
+    const unexpectedNames = registeredNames.filter((name) => !expectedNames.includes(name));
+    if (missingNames.length || unexpectedNames.length) {
+      throw new Error(
+        `Discord ma inną listę komend niż kod. Brakujące: ${missingNames.join(", ") || "brak"}; ` +
+        `nieoczekiwane: ${unexpectedNames.join(", ") || "brak"}.`,
+      );
+    }
+    console.info(`Zarejestrowano ${registeredNames.length} komend slash na serwerze ${commandGuildId}: /${registeredNames.join(", /")}`);
   } catch (error) {
     console.error("Nie udało się automatycznie zarejestrować komend Discord:", error);
     console.error("Bot pozostaje online; komendy slash mogą wymagać ponownej synchronizacji po naprawieniu błędu.");

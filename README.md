@@ -13,7 +13,7 @@ Polskojęzyczny bot do weryfikacji członków i podstawowej moderacji serwera Di
 1. Zainstaluj zależności:
 
    ```sh
-   npm install
+   npm ci
    ```
 
 2. Skopiuj `.env.example` jako `.env` i uzupełnij:
@@ -96,7 +96,7 @@ Bot jest procesem Discord Gateway, więc nie potrzebuje strony WWW ani otwartego
    Nie używaj tu samego `npm install`: po zainstalowaniu pakietów proces kończy się, a bot pozostaje offline. `npm start` uruchamia nadzorcę, który ponawia start bota po nieoczekiwanym zamknięciu i przekazuje sygnały zatrzymania hostingu do procesu bota.
 6. Komendy slash są rejestrowane automatycznie przy starcie bota. Ustaw `GUILD_ID`, aby rejestrować je na jednym serwerze i szybciej zobaczyć zmiany.
 
-Dodaj `DISCORD_TOKEN` i `CLIENT_ID` w ustawieniach zmiennych środowiskowych Wispbyte. Jeśli bot nie może się zalogować, sprawdź logi konsoli oraz czy te zmienne są ustawione bez dodatkowych cudzysłowów lub spacji. Nie publikuj tokena ani nie umieszczaj go w plikach przesyłanych publicznie.
+Dodaj `DISCORD_TOKEN` i `CLIENT_ID` w ustawieniach zmiennych środowiskowych Wispbyte. Ustaw komendę instalacji zależności na `npm ci --no-audit --no-fund`, nie `npm install`; `npm ci` korzysta z `package-lock.json` bez jego przepisywania i pozwala kolejnym `git pull` aktualizować repozytorium. Jeśli log wdrożenia mówi, że `git pull` został przerwany z powodu lokalnych zmian w `package-lock.json`, najpierw upewnij się, że na serwerze nie ma własnych zmian tego pliku, a potem przywróć go do wersji z bieżącego commita (`git restore -- package-lock.json`) i uruchom wdrożenie ponownie. Jeśli bot się zaloguje, ale polecenia są niewidoczne, sprawdź w logu `Zarejestrowano ... komend slash ...`: lista wypisywana obok musi zawierać oczekiwane komendy. Potwierdź też, że bot jest na serwerze o ID `GUILD_ID` i zrestartuj widok Discorda. Jeśli bot nie może się zalogować, sprawdź, czy zmienne są ustawione bez dodatkowych cudzysłowów lub spacji. Nie publikuj tokena ani nie umieszczaj go w plikach przesyłanych publicznie.
 
 ## Komendy
 
