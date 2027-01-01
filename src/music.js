@@ -1,3 +1,4 @@
+const { spawn, spawnSync } = require("node:child_process");
 const {
   joinVoiceChannel,
   createAudioPlayer,
@@ -8,6 +9,7 @@ const {
   getVoiceConnection,
   NoSubscriberBehavior,
   demuxProbe,
+  StreamType,
 } = require("@discordjs/voice");
 const play = require("play-dl");
 const {
@@ -19,7 +21,25 @@ const {
 
 const queues = new Map();
 const defaultVoiceChannelId = "1561435547753521315";
-const voiceCommands = new Set(["play", "join", "skip", "stop", "queue", "pause", "resume", "leave"]);
+const voiceCommands = new Set([
+  "play", "join", "skip", "stop", "queue", "pause", "resume", "leave",
+  "diag", "eq", "volume", "bass", "tone",
+]);
+const equalizerPresets = {
+  off: { name: "Bez efektu", filter: "" },
+  bassboost: { name: "Bass boost", filter: "bass=g=8" },
+  "bass-mocny": { name: "Mocny bass boost", filter: "bass=g=15" },
+  treble: { name: "Wysokie tony", filter: "treble=g=6" },
+  pop: { name: "Pop", filter: "bass=g=3,equalizer=f=1500:t=q:w=1:g=3,treble=g=3" },
+  rock: { name: "Rock", filter: "bass=g=5,equalizer=f=800:t=q:w=1:g=-3,treble=g=5" },
+  vocal: { name: "Wyraźny wokal", filter: "equalizer=f=2500:t=q:w=1:g=6,bass=g=-3" },
+  nightcore: { name: "Nightcore", filter: "aresample=48000,asetrate=60000,aresample=48000" },
+  slowed: { name: "Slowed + reverb", filter: "aresample=48000,asetrate=40800,aresample=48000,aecho=0.8:0.8:60:0.3" },
+  "8d": { name: "8D", filter: "apulsator=hz=0.1" },
+  echo: { name: "Echo", filter: "aecho=0.8:0.7:300:0.35" },
+  radio: { name: "Stare radio", filter: "highpass=f=300,lowpass=f=3000" },
+  karaoke: { name: "Karaoke", filter: "pan=stereo|c0=c0-c1|c1=c1-c0" },
+};
 
 function getQueue(guildId) {
   if (!queues.has(guildId)) {
@@ -28,6 +48,12 @@ function getQueue(guildId) {
       player: null,
       connection: null,
       playing: false,
+      volume: 1,
+      bass: 0,
+      effect: "off",
+      resource: null,
+      ffmpegProcess: null,
+      restarting: false,
       requestedByUserId: null,
       requestedChannelId: null,
       expectedChannelId: null,
@@ -44,8 +70,14 @@ function mergeCommands(commands) {
   const musicCommands = [
     new SlashCommandBuilder()
       .setName("play")
-      .setDescription("Odtwarza utwor lub dodaje go do kolejki")
-      .addStringOption((option) => option.setName("utwor").setDescription("Tytul, YouTube lub link").setRequired(true)),
+      .setDescription("Wyszukuje utwor po wykonawcy i tytule albo odtwarza link")
+      .addStringOption((option) =>
+        option
+          .setName("utwor")
+          .setDescription("Wpisz wykonawcę i tytuł, np. Daft Punk - Get Lucky, albo wklej URL")
+          .setRequired(true)
+          .setAutocomplete(true),
+      ),
     new SlashCommandBuilder().setName("join").setDescription("Dolacza do Twojego kanalu glosowego"),
     new SlashCommandBuilder().setName("skip").setDescription("Pomija aktualny utwor"),
     new SlashCommandBuilder().setName("stop").setDescription("Zatrzymuje muzyke i usuwa kolejke"),
@@ -53,6 +85,30 @@ function mergeCommands(commands) {
     new SlashCommandBuilder().setName("pause").setDescription("Pauzuje odtwarzanie"),
     new SlashCommandBuilder().setName("resume").setDescription("Wznawia odtwarzanie"),
     new SlashCommandBuilder().setName("leave").setDescription("Wychodzi z kanalu glosowego"),
+    new SlashCommandBuilder().setName("diag").setDescription("Sprawdza połączenie głosowe i konfigurację audio"),
+    new SlashCommandBuilder()
+      .setName("eq")
+      .setDescription("Ustawia filtr dźwięku dla odtwarzanej muzyki")
+      .addStringOption((option) =>
+        option
+          .setName("preset")
+          .setDescription("Wybierz korektor lub efekt")
+          .addChoices(...Object.entries(equalizerPresets).map(([value, preset]) => ({ name: preset.name, value })))
+          .setRequired(true),
+      ),
+    new SlashCommandBuilder()
+      .setName("volume")
+      .setDescription("Ustawia głośność odtwarzania")
+      .addIntegerOption((option) =>
+        option.setName("poziom").setDescription("Głośność w procentach (0–200)").setMinValue(0).setMaxValue(200),
+      ),
+    new SlashCommandBuilder()
+      .setName("bass")
+      .setDescription("Ustawia dodatkowe wzmocnienie basu")
+      .addIntegerOption((option) =>
+        option.setName("poziom").setDescription("Wzmocnienie basu od 0 do 20").setMinValue(0).setMaxValue(20),
+      ),
+    new SlashCommandBuilder().setName("tone").setDescription("Odtwarza ton testowy, aby sprawdzić dźwięk"),
   ].map((command) => command.toJSON());
 
   return [...commands, ...musicCommands];
@@ -60,6 +116,59 @@ function mergeCommands(commands) {
 
 function handles(commandName) {
   return voiceCommands.has(commandName);
+}
+
+function createTrackChoices(results) {
+  const seenUrls = new Set();
+  const choices = [];
+  for (const video of results) {
+    if (video.type !== "video" || !video.url || seenUrls.has(video.url)) continue;
+    seenUrls.add(video.url);
+    const title = video.title || "Nieznany utwór";
+    const channelName = video.channel?.name;
+    const name = channelName ? `${title} — ${channelName}` : title;
+    choices.push({
+      name: name.length > 100 ? `${name.slice(0, 97)}...` : name,
+      value: video.url,
+    });
+    if (choices.length === 10) break;
+  }
+  return choices;
+}
+
+function createAudioFilters(queue) {
+  const filters = [];
+  const effectFilter = equalizerPresets[queue.effect]?.filter;
+  if (effectFilter) filters.push(effectFilter);
+  if (queue.bass > 0) filters.push(`bass=g=${queue.bass}`);
+  return filters;
+}
+
+function stopFfmpeg(ffmpeg) {
+  if (!ffmpeg || ffmpeg.killed) return;
+  ffmpeg.intentionalStop = true;
+  ffmpeg.kill();
+}
+
+async function handleAutocomplete(interaction) {
+  if (interaction.commandName !== "play") return;
+  const focusedOption = interaction.options.getFocused(true);
+  if (focusedOption.name !== "utwor") return;
+  const query = focusedOption.value.trim();
+  if (query.length < 2 || play.yt_validate(query) === "video") {
+    await interaction.respond([]);
+    return;
+  }
+
+  let choices;
+  try {
+    const results = await play.search(query, { limit: 10, source: { youtube: "video" } });
+    choices = createTrackChoices(results);
+  } catch (error) {
+    console.warn(`[music] Nie udało się wyszukać podpowiedzi dla /play: ${error.message}`);
+    choices = [];
+  }
+  await interaction.respond(choices);
 }
 
 async function resolveTrack(query) {
@@ -83,19 +192,7 @@ async function resolveTrack(query) {
   };
 }
 
-async function playCurrent(guild) {
-  const queue = getQueue(guild.id);
-  if (!queue.connection || queue.playing || !queue.tracks.length) {
-    return;
-  }
-
-  queue.playing = true;
-  const track = queue.tracks[0];
-  const stream = await play.stream(track.url);
-  const resource = await demuxProbe(stream.stream).then((probe) =>
-    createAudioResource(probe.stream, { inputType: probe.type })
-  );
-
+function ensurePlayer(guild, queue) {
   if (!queue.player) {
     queue.player = createAudioPlayer({
       behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
@@ -103,26 +200,127 @@ async function playCurrent(guild) {
     queue.connection.subscribe(queue.player);
 
     queue.player.on(AudioPlayerStatus.Idle, () => {
-      queue.tracks.shift();
+      if (queue.restarting) return;
+      if (queue.nowPlaying && queue.tracks[0] === queue.nowPlaying) queue.tracks.shift();
+      queue.nowPlaying = null;
+      queue.resource = null;
       queue.playing = false;
       if (queue.tracks.length) {
         playCurrent(guild).catch((error) => {
           console.error("[music] Nie udało się odtworzyc kolejnego utworu:", error.message);
-          queue.tracks.shift();
-          queue.playing = false;
         });
       }
     });
 
     queue.player.on("error", (error) => {
       console.error("[music] Blad odtwarzacza:", error.message);
-      queue.tracks.shift();
-      queue.playing = false;
+      queue.lastError = error.message;
+      queue.player.stop(true);
     });
   }
+}
 
-  queue.player.play(resource);
-  queue.nowPlaying = track;
+async function createTrackResource(queue, track, seekSeconds = 0) {
+  const stream = await play.stream(track.url, seekSeconds > 0 ? { seek: seekSeconds } : {});
+  const filters = createAudioFilters(queue);
+  const needsProcessing = filters.length > 0 || queue.volume !== 1;
+
+  if (!needsProcessing) {
+    const probe = await demuxProbe(stream.stream);
+    return createAudioResource(probe.stream, { inputType: probe.type });
+  }
+
+  const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vn"];
+  if (filters.length) args.push("-af", filters.join(","));
+  args.push("-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1");
+  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "pipe"] });
+  let stderr = "";
+  ffmpeg.stderr.setEncoding("utf8");
+  ffmpeg.stderr.on("data", (chunk) => {
+    stderr = `${stderr}${chunk}`.slice(-2000);
+  });
+  ffmpeg.once("close", (code) => {
+    if (code !== 0 && !ffmpeg.intentionalStop) {
+      queue.lastError = `FFmpeg exited with code ${code}: ${stderr.trim() || "no details"}`;
+      console.error("[music] Błąd FFmpeg:", queue.lastError);
+      if (queue.ffmpegProcess === ffmpeg) {
+        queue.ffmpegProcess = null;
+        if (queue.player?.state.status === AudioPlayerStatus.Playing) queue.player.stop(true);
+      }
+    } else if (queue.ffmpegProcess === ffmpeg) {
+      queue.ffmpegProcess = null;
+    }
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      ffmpeg.once("spawn", resolve);
+      ffmpeg.once("error", reject);
+    });
+  } catch (error) {
+    queue.lastError = error.message;
+    stream.stream.destroy();
+    ffmpeg.kill();
+    throw new Error(`Nie można uruchomić FFmpeg dla efektów audio: ${error.message}`);
+  }
+  queue.ffmpegProcess = ffmpeg;
+  stream.stream.on("error", (error) => ffmpeg.stdin.destroy(error));
+  stream.stream.pipe(ffmpeg.stdin);
+  try {
+    const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
+    resource.volume.setVolume(queue.volume);
+    return resource;
+  } catch (error) {
+    stopFfmpeg(ffmpeg);
+    if (queue.ffmpegProcess === ffmpeg) queue.ffmpegProcess = null;
+    throw error;
+  }
+}
+
+async function playCurrent(guild, seekSeconds = 0) {
+  const queue = getQueue(guild.id);
+  if (!queue.connection || queue.playing || !queue.tracks.length) return;
+
+  const track = queue.tracks[0];
+  queue.playing = true;
+  try {
+    const resource = await createTrackResource(queue, track, seekSeconds);
+    if (queue.tracks[0] !== track) {
+      queue.playing = Boolean(queue.tracks.length);
+      return;
+    }
+    ensurePlayer(guild, queue);
+    queue.player.play(resource);
+    queue.resource = resource;
+    queue.nowPlaying = track;
+    queue.playing = true;
+  } catch (error) {
+    queue.playing = false;
+    if (queue.tracks[0] === track) queue.tracks.shift();
+    throw error;
+  }
+}
+
+async function restartCurrentTrack(queue) {
+  const track = queue.tracks[0];
+  if (!queue.playing || !track || !queue.player) return false;
+  const state = queue.player.state;
+  if (state.status !== AudioPlayerStatus.Playing && state.status !== AudioPlayerStatus.Buffering) return false;
+  const seekSeconds = Math.max(0, state.resource.playbackDuration / 1000);
+  const previousProcess = queue.ffmpegProcess;
+  const resource = await createTrackResource(queue, track, seekSeconds);
+  if (queue.tracks[0] !== track) {
+    stopFfmpeg(queue.ffmpegProcess);
+    return false;
+  }
+  queue.restarting = true;
+  try {
+    queue.player.play(resource);
+    queue.resource = resource;
+    stopFfmpeg(previousProcess);
+  } finally {
+    queue.restarting = false;
+  }
+  return true;
 }
 
 async function ensureConnection(interaction) {
@@ -303,6 +501,7 @@ async function handleSkip(interaction) {
     await interaction.editReply({ content: "Nie odtwarzam teraz zadnego utworu." });
     return;
   }
+  stopFfmpeg(queue.ffmpegProcess);
   queue.player.stop(true);
   await interaction.editReply({ content: "Pominieto aktualny utwor." });
 }
@@ -312,6 +511,7 @@ async function handleStop(interaction) {
   const queue = getQueue(interaction.guildId);
   queue.tracks = [];
   queue.nowPlaying = null;
+  stopFfmpeg(queue.ffmpegProcess);
   if (queue.player) queue.player.stop(true);
   await interaction.editReply({ content: "Zatrzymano odtwarzanie i wyczyszczono kolejke." });
 }
@@ -360,10 +560,155 @@ async function handleLeave(interaction) {
   const queue = getQueue(interaction.guildId);
   queue.tracks = [];
   queue.nowPlaying = null;
+  stopFfmpeg(queue.ffmpegProcess);
   if (queue.player) queue.player.stop(true);
   if (connection) connection.destroy();
   removeQueue(interaction.guildId);
   await interaction.editReply({ content: "Opuszczono kanal glosowy." });
+}
+
+async function handleDiagnostic(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const queue = getQueue(interaction.guildId);
+  const connection = getVoiceConnection(interaction.guildId);
+  const nodeVersion = process.versions.node.split(".").map(Number);
+  const nodeSupported = nodeVersion[0] > 22 || (nodeVersion[0] === 22 && nodeVersion[1] >= 12);
+  const ffmpeg = spawnSync("ffmpeg", ["-version"], { encoding: "utf8", timeout: 3_000 });
+  const ffmpegVersion = ffmpeg.status === 0 ? ffmpeg.stdout.match(/ffmpeg version ([^\s]+)/)?.[1] : null;
+  let opusAvailable = true;
+  try {
+    require.resolve("@discordjs/opus");
+  } catch {
+    opusAvailable = false;
+  }
+
+  const lines = [
+    `${nodeSupported ? "OK" : "FAIL"} Node.js ${process.versions.node} (wymagane >=22.12.0)`,
+    `${opusAvailable ? "OK" : "FAIL"} @discordjs/opus ${opusAvailable ? "jest zainstalowany" : "brak enkodera Opus"}`,
+    `${ffmpegVersion ? "OK" : "FAIL"} FFmpeg ${ffmpegVersion || "brak w PATH"}`,
+    `Połączenie głosowe: ${connection?.state.status ?? "brak"}`,
+    `Kanał bota: ${connection?.joinConfig.channelId ? `<#${connection.joinConfig.channelId}>` : "brak"}`,
+    `Odtwarzacz: ${queue.player?.state.status ?? "nieutworzony"}`,
+    `Kolejka: ${queue.tracks.length}; utwór: ${queue.nowPlaying?.title ?? "brak"}`,
+    `Głośność: ${Math.round(queue.volume * 100)}%; efekt: ${equalizerPresets[queue.effect]?.name ?? queue.effect}; bas: ${queue.bass}/20`,
+    `Wyciszenie serwerowe bota: ${interaction.guild.members.me?.voice.serverMute ? "TAK" : "nie"}`,
+    ...(queue.lastError ? [`Ostatni błąd audio: ${queue.lastError}`] : []),
+  ];
+
+  const channelId = connection?.joinConfig.channelId;
+  const channel = channelId ? interaction.guild.channels.cache.get(channelId) : null;
+  const member = interaction.guild.members.me;
+  if (channel && member) {
+    const permissions = channel.permissionsFor(member);
+    lines.push(`Uprawnienie Connect: ${permissions?.has("Connect") ? "OK" : "BRAK"}`);
+    lines.push(`Uprawnienie Speak: ${permissions?.has("Speak") ? "OK" : "BRAK"}`);
+  }
+  if (!ffmpegVersion && (queue.effect !== "off" || queue.bass > 0 || queue.volume !== 1)) {
+    lines.push("FFmpeg jest wymagany dla filtrów i regulacji głośności.");
+  }
+  await interaction.editReply({ content: `\`\`\`\n${lines.join("\n")}\n\`\`\`` });
+}
+
+async function handleEqualizer(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const queue = getQueue(interaction.guildId);
+  const preset = interaction.options.getString("preset", true);
+  if (!equalizerPresets[preset]) throw new Error("Nieznany preset korektora.");
+  const previousEffect = queue.effect;
+  queue.effect = preset;
+  try {
+    const updated = await restartCurrentTrack(queue);
+    await interaction.editReply({
+      content: `Efekt ustawiony: **${equalizerPresets[preset].name}**${queue.playing && !updated ? " (zostanie użyty przy następnym utworze)." : ""}`,
+    });
+  } catch (error) {
+    queue.effect = previousEffect;
+    throw error;
+  }
+}
+
+async function handleVolume(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const queue = getQueue(interaction.guildId);
+  const level = interaction.options.getInteger("poziom");
+  if (level === null) {
+    await interaction.editReply({ content: `Głośność: **${Math.round(queue.volume * 100)}%**.` });
+    return;
+  }
+  const previousVolume = queue.volume;
+  queue.volume = level / 100;
+  try {
+    if (queue.resource?.volume) {
+      queue.resource.volume.setVolume(queue.volume);
+    } else if (queue.playing) {
+      await restartCurrentTrack(queue);
+    }
+    await interaction.editReply({ content: `Głośność ustawiona na **${level}%**.` });
+  } catch (error) {
+    queue.volume = previousVolume;
+    throw error;
+  }
+}
+
+async function handleBass(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const queue = getQueue(interaction.guildId);
+  const level = interaction.options.getInteger("poziom");
+  if (level === null) {
+    await interaction.editReply({ content: `Dodatkowy bas: **${queue.bass}/20**.` });
+    return;
+  }
+  const previousBass = queue.bass;
+  queue.bass = level;
+  try {
+    const updated = await restartCurrentTrack(queue);
+    await interaction.editReply({
+      content: `Dodatkowy bas ustawiony na **${level}/20**${queue.playing && !updated ? " (zostanie użyty przy następnym utworze)." : ""}`,
+    });
+  } catch (error) {
+    queue.bass = previousBass;
+    throw error;
+  }
+}
+
+async function handleTone(interaction) {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const queue = getQueue(interaction.guildId);
+  if (queue.playing || queue.tracks.length) {
+    await interaction.editReply({ content: "Zatrzymaj bieżący utwór przed uruchomieniem testu dźwięku." });
+    return;
+  }
+  await ensureConnection(interaction);
+  const ffmpeg = spawn("ffmpeg", [
+    "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+    "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1",
+  ], { stdio: ["ignore", "pipe", "pipe"] });
+  let spawnError;
+  try {
+    await new Promise((resolve, reject) => {
+      ffmpeg.once("spawn", resolve);
+      ffmpeg.once("error", reject);
+    });
+  } catch (error) {
+    spawnError = error;
+  }
+  if (spawnError) throw new Error(`Nie można uruchomić testu audio przez FFmpeg: ${spawnError.message}`);
+
+  ensurePlayer(interaction.guild, queue);
+  queue.ffmpegProcess = ffmpeg;
+  ffmpeg.once("close", (code) => {
+    if (queue.ffmpegProcess === ffmpeg) queue.ffmpegProcess = null;
+    if (code !== 0) {
+      queue.lastError = `Testowy FFmpeg zakończył się kodem ${code}.`;
+      console.error("[music] Błąd tonu testowego:", queue.lastError);
+    }
+  });
+  queue.resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
+  queue.resource.volume.setVolume(1);
+  queue.player.play(queue.resource);
+  queue.playing = true;
+  queue.nowPlaying = null;
+  await interaction.editReply({ content: "Odtwarzam 5-sekundowy ton testowy na kanale głosowym." });
 }
 
 async function handleInteraction(interaction) {
@@ -377,6 +722,11 @@ async function handleInteraction(interaction) {
       case "pause": await handlePause(interaction); break;
       case "resume": await handleResume(interaction); break;
       case "leave": await handleLeave(interaction); break;
+      case "diag": await handleDiagnostic(interaction); break;
+      case "eq": await handleEqualizer(interaction); break;
+      case "volume": await handleVolume(interaction); break;
+      case "bass": await handleBass(interaction); break;
+      case "tone": await handleTone(interaction); break;
     }
   } catch (error) {
     console.error("[music] Blad komendy:", error);
@@ -398,9 +748,12 @@ async function start(guild) {
 }
 
 module.exports = {
+  createAudioFilters,
   handles,
   mergeCommands,
+  handleAutocomplete,
   handleInteraction,
   handleVoiceStateUpdate,
   start,
+  createTrackChoices,
 };

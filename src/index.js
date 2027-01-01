@@ -2779,12 +2779,20 @@ async function findUserRecordMessages(channel, userId, recordType) {
 async function handleSetupCommand(interaction) {
   const subcommand = interaction.options.getSubcommand(true);
   if (subcommand === "mafie") {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const panelChannel = interaction.options.getChannel("kanal-panelu", true);
     const requestsChannel = interaction.options.getChannel("kanal-wnioskow", true);
     const publicationChannel = interaction.options.getChannel("kanal-publikacji", true);
     if (new Set([panelChannel.id, requestsChannel.id, publicationChannel.id]).size !== 3) {
-      await interaction.reply({ content: "Wybierz osobne kanały panelu, zgłoszeń i publikacji mafii.", ephemeral: true });
+      await interaction.editReply({ content: "Wybierz osobne kanały panelu, zgłoszeń i publikacji mafii." });
       return;
+    }
+
+    try {
+      await fs.access(mafiaMapPath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      throw new Error(`Nie znaleziono mapy mafii (${mafiaMapPath}). Upewnij się, że plik jest obecny przy wdrożeniu.`);
     }
 
     const botMember = await interaction.guild.members.fetchMe();
@@ -2796,7 +2804,7 @@ async function handleSetupCommand(interaction) {
     ];
     const channels = [panelChannel, requestsChannel, publicationChannel];
     if (channels.some((channel) => !botMember.permissionsIn(channel).has(requiredPermissions))) {
-      await interaction.reply({ content: "Bot potrzebuje uprawnień Wyświetlanie kanału, Wysyłanie wiadomości, Osadzanie linków i Załączanie plików na wszystkich trzech kanałach.", ephemeral: true });
+      await interaction.editReply({ content: "Bot potrzebuje uprawnień Wyświetlanie kanału, Wysyłanie wiadomości, Osadzanie linków i Załączanie plików na wszystkich trzech kanałach." });
       return;
     }
 
@@ -2821,9 +2829,8 @@ async function handleSetupCommand(interaction) {
       files: [new AttachmentBuilder(mafiaMapPath, { name: mafiaMapFileName })],
       components: [row],
     });
-    await interaction.reply({
+    await interaction.editReply({
       content: `Panel mafii opublikowano na ${panelChannel}; zgłoszenia trafią na ${requestsChannel}, a zaakceptowane mafie na ${publicationChannel}.`,
-      ephemeral: true,
     });
     return;
   }
@@ -7494,7 +7501,9 @@ client.on("voiceStateUpdate", (oldState, newState) => {
 
 client.on("interactionCreate", async (interaction) => {
   try {
-    if (interaction.isChatInputCommand() && music.handles(interaction.commandName)) {
+    if (interaction.isAutocomplete() && music.handles(interaction.commandName)) {
+      await music.handleAutocomplete(interaction);
+    } else if (interaction.isChatInputCommand() && music.handles(interaction.commandName)) {
       await music.handleInteraction(interaction);
     } else if (interaction.isChatInputCommand()) {
       await handleCommand(interaction);

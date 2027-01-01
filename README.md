@@ -4,7 +4,7 @@ Polskojęzyczny bot do weryfikacji członków i podstawowej moderacji serwera Di
 
 ## Wymagania
 
-- Node.js 20 lub nowszy
+- Node.js 22.12 lub nowszy (wymaganie `@discordjs/voice`)
 - Aplikacja bota utworzona w [Discord Developer Portal](https://discord.com/developers/applications)
 - Bot zaproszony na serwer z uprawnieniami do używanych komend i nadawania roli
 
@@ -67,7 +67,7 @@ PM2 uruchamia bezpośrednio `src/index.js`. Używaj PM2 albo `npm start` jako na
 
 Bot jest procesem Discord Gateway, więc nie potrzebuje strony WWW ani otwartego portu.
 
-1. Utwórz serwer Node.js na Wispbyte i wybierz wersję Node.js 20 lub nowszą.
+1. Utwórz serwer Node.js na Wispbyte i wybierz wersję Node.js 22.12 lub nowszą. Wersja 21.7.3 jest za stara dla używanej biblioteki głosowej.
 2. Prześlij pliki projektu bezpośrednio do `/home/container`. Powinny się tam znajdować `package.json`, `package-lock.json`, `.env.example`, `src/` i `data/`. Nie przesyłaj `node_modules` ani lokalnego pliku `.env`.
 3. W ustawieniach zmiennych środowiskowych serwera dodaj:
    - `DISCORD_TOKEN` — token bota.
@@ -104,6 +104,8 @@ Dodaj `DISCORD_TOKEN` i `CLIENT_ID` w ustawieniach zmiennych środowiskowych Wis
 - `api/` zawiera placeholdery o nazwach z przykładowej struktury. To nie są jeszcze działające endpointy i nie są używane przez bota.
 - Komendy ekonomii używają prefiksu `!`, ich odpowiedzi są wysyłane jako embedy, a salda działają osobno na każdym serwerze i są zapisywane w `data/economy.json`. `!bal` lub `!balance` [@osoba] pokazuje saldo portfela i banku; `!work` daje losowo 100–1 000 zł raz na godzinę; `!daily` daje 1 000–2 500 zł raz na 24 godziny; `!fish` co 20 minut może dać 150–700 zł albo odebrać do 200 zł; `!shop` pokazuje sklep, `!buy <przedmiot>` kupuje przedmiot, a `!sell <przedmiot> [ilość|all]` sprzedaje go za połowę ceny. `!rob @osoba` próbuje ukraść losową kwotę (przy 35% szansy złapania tracisz losową kwotę, a próby są ograniczone do jednej na 5 minut); `!50/50 <kwota>` przyjmuje stawkę do 3 000 zł i daje 50% szansy na taki sam zysk; `!slots <kwota>` przyjmuje stawkę do 3 000 zł, para wypłaca 2× stawki, a trzy jednakowe symbole 5×; `!blackjack <kwota>` gra przeciwko krupierowi i przy wygranej wypłaca 2× stawki. `!dep <kwota|all>` (alias `!deposit`) wpłaca kwotę lub cały portfel do banku; `!withdraw <kwota|all>` wypłaca z banku. `!pay @osoba <kwota>` zarządza przelewami; `!leaderboard` pokazuje 20 najbogatszych, licząc portfel i bank. Osoby z uprawnieniem Zarządzanie serwerem mogą użyć `!economy add @osoba <kwota>` i `!economy remove @osoba <kwota>` do dodania lub odjęcia pieniędzy. `!help` i `!economy` wyświetlają listę komend.
 - `/join` przenosi bota na kanał głosowy osoby używającej komendy; gdy ta osoba opuści kanał lub bot zostanie z niego wyrzucony, bot wraca na kanał `1561435547753521315`. Administratorzy mogą użyć `/reset mafia`, aby usunąć rejestracje i publikacje mafii z bieżącego serwera. Mapa mafii zawiera lokalizacje 1–14.
+- Muzyka w Node: `/play` (wpisz wykonawcę i tytuł, wybierz podpowiedź), `/diag` (diagnostyka połączenia, Node, Opus i FFmpeg), `/tone` (test dźwięku), `/eq` (presety korektora), `/bass`, `/volume`, `/queue`, `/skip`, `/pause`, `/resume`, `/stop` i `/leave`. Filtry wymagają FFmpeg dostępnego w `PATH`; muzyka wymaga `@discordjs/opus`.
+- `/setup mafie kanal-panelu kanal-wnioskow kanal-publikacji` publikuje panel rejestracji. Bot potrzebuje na tych kanałach uprawnień Wyświetlanie kanału, Wysyłanie wiadomości, Osadzanie linków i Załączanie plików; plik mapy musi być obecny w `bot/mapa mafii.png`.
 - `/informacja ekonomia` wyświetla w formie embedu pełną listę komend ekonomii, cooldowny, zasady banku, przelewów i ryzyka.
 - `/aktywnosc check setup kanal-panelu kanal-checku rola-do-pingowania rola-uprawniona [rola-uprawniona-2 ... rola-uprawniona-22]` — publikuje panel w formie embedu. Osoba z jedną z wybranych ról może kliknąć przycisk, wypełnić formularz z celem (liczba 0–100000) i opisem, a bot opublikuje check jako embed na wskazanym kanale i pingnie wybraną konkretną rolę (rola `@everyone` nie jest dozwolona). Pod checkiem członkowie mogą zapisać się przyciskiem „Zapisz mnie”; lista uczestników i jej licznik aktualizują się na embedzie, a ponowne kliknięcie wycofuje zapis. Uczestnicy są zapisywani w `data/activity-check-participants.json`. Wymaga uprawnienia Zarządzanie serwerem; konfiguracja jest zapisywana w `data/eh-webhook-config.json`.
 - `/czy osoba ponizej kanal` — publikuje panel gry „Czy osoba poniżej?” na wskazanym kanale; komendy może użyć wyłącznie użytkownik Discord o ID `1288154813011591270`. Gracze klikają „Zadaj pytanie”, a formularz jest wstępnie uzupełniony tekstem „Czy osoba poniżej”. Przy pytaniu są przyciski „Tak” i „Nie”; po wybraniu odpowiedzi formularz pozwala wpisać następne pytanie. Bot publikuje odpowiedź z nazwą i awatarem głosującego, a następnie kolejne pytanie.
@@ -148,7 +150,9 @@ Aby uruchomić automatyczne logi, skonfiguruj gamepass tak, aby jego Discord web
 - Wskaźnik stylu AI w podaniach porównuje powtarzane zwroty, początki i treść odpowiedzi; nadal jest wyłącznie heurystyką, nie dowodem ani prawdopodobieństwem.
 - Odpowiedzi AI zamieniają rozpoznane nazwy kanałów na rzeczywiste oznaczenia `<#ID>` i odrzucają ID kanałów spoza widocznego zestawu.
 - W Pythonowym bocie `message.py` `/awansdegrad` wymaga uprawnienia Zarządzanie rolami i sprawdza hierarchię moderatora, bota oraz celu. Usunięto `/po-play`; `/skip` czeka na zakończenie bieżącego odtwarzania.
-- Pythonowy `/play` wyświetla prywatny, stronicowany wybór utworu. Lista obejmuje pliki z `music/` i `music_downloads/`; nowe pliki pojawiają się bez restartu bota. Wrzucaj pobrane pliki bezpośrednio do `music_downloads/`. Ścieżkę można zmienić zmienną `DOWNLOADED_MUSIC_FOLDER`. Obsługiwane formaty: MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WEBM, WMA i AIFF.
+- Node'owy `/play` (uruchamiany przez `npm start`) przyjmuje link albo wyszukuje YouTube po wykonawcy i tytule; wpisz tekst w polu `utwor` i wybierz podpowiedź. Nie wymaga plików muzycznych w repozytorium.
+- Node'owe komendy muzyczne są rejestrowane przy starcie. Po zmianie wersji lub komend zrestartuj bota; `/diag` pokazuje błędy środowiska audio. Komendy `/eq`, `/bass` i zmiana `/volume` podczas odtwarzania przebudowują strumień od bieżącego miejsca.
+- Pythonowy `/play` wyświetla prywatny, stronicowany wybór utworu. Lista obejmuje pliki z `music/` i `music_downloads/`; nowe pliki pojawiają się bez restartu bota. Wrzucaj pobrane pliki bezpośrednio do `music_downloads/`. Ścieżkę można zmienić zmienną `DOWNLOADED_MUSIC_FOLDER`. Obsługiwane formaty: MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WEBM, WMA i AIFF. To osobny bot (`message.py`) i jego pliki nie są używane przez Node'owego bota.
 
 ## Sprawdzenie składni
 
