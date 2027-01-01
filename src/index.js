@@ -38,6 +38,7 @@ const { getRecruitmentStyleIndicator } = require("./recruitment-ai-detector");
 const { formatAiChannelReferences } = require("./channel-references");
 const { reportInteractionError } = require("./interaction-errors");
 const { replaceRole } = require("./role-change");
+const { getTicketStaffTopic, isTicketHandedOff } = require("./ticket-state");
 const music = require("./music");
 const { loadToken } = require("./config");
 process.env.DISCORD_TOKEN = loadToken();
@@ -5341,8 +5342,23 @@ async function handleButton(interaction) {
         );
         return updatedRow;
       });
-      await interaction.message.edit({ embeds: [claimedEmbed], components: claimedComponents });
-      await interaction.editReply("Ticket przypisany do Ciebie ✅");
+      const originalTopic = interaction.channel.topic;
+      await interaction.channel.setTopic(
+        getTicketStaffTopic(originalTopic),
+        `Ticket claimed by ${interaction.user.tag}`,
+      );
+      try {
+        await interaction.message.edit({ embeds: [claimedEmbed], components: claimedComponents });
+      } catch (error) {
+        try {
+          await interaction.channel.setTopic(originalTopic, "Reverting an unsuccessful ticket claim");
+        } catch (rollbackError) {
+          console.error("Nie udało się przywrócić tematu ticketu po błędzie przejęcia:", rollbackError);
+        }
+        throw error;
+      }
+      pendingBotReplies.delete(`${interaction.channelId}:${match[1]}`);
+      await interaction.editReply("Ticket przypisany do Ciebie — bot przekazał rozmowę personelowi ✅");
       return;
     }
     if (interaction.customId === "ticket:close-confirm" && !isOwner && !isStaff && !isManager) {
@@ -7096,7 +7112,10 @@ client.on("messageCreate", async (message) => {
       && /\b(w\s+grze|in\s+game|emergency\s+hamburg|roblox|\beh\b)\b/i.test(normalizedTicketRequest))
     || urgentInGameHelp
   );
-  const ticketHandedOff = Boolean(ticketTopic?.[3] === "staff" || ticketHandoffInProgress.has(message.channelId));
+  const ticketHandedOff = isTicketHandedOff(
+    message.channel.topic,
+    ticketHandoffInProgress.has(message.channelId),
+  );
   let ticketStaffResume = false;
   if (ticketHandedOff && botWasMentioned && isTicketStaffResumeRequest(getPlainBotMentionText(message))) {
     const member = await message.guild.members.fetch(message.author.id).catch(() => null);
@@ -7347,6 +7366,10 @@ client.on("messageCreate", async (message) => {
         visibleChannels.push(message.channel);
       }
       reply = formatAiChannelReferences(reply, visibleChannels);
+      if (ticketTopic && !ticketStaffResume) {
+        const currentTicket = await message.guild.channels.fetch(message.channelId);
+        if (currentTicket?.topic?.endsWith(":staff")) return;
+      }
       await message.reply({ content: reply, allowedMentions: { parse: [] } });
       if (shouldNotifyInGameAdmin && adminRole) {
           const ticketMessages = await message.channel.messages.fetch({ limit: 30 }).catch(() => null);
