@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { PassThrough, Writable } = require("node:stream");
 const test = require("node:test");
 const {
   advanceQueueTrack,
@@ -13,6 +14,7 @@ const {
   handles,
   isSupportedNodeVersion,
   mergeCommands,
+  pipeAudioInput,
   respondToAutocomplete,
 } = require("../src/music");
 
@@ -66,6 +68,19 @@ test("repeats completed local tracks but drops a failed track", () => {
   assert.deepEqual(playlist, [second, first]);
   assert.equal(advanceQueueTrack(playlist, second), true);
   assert.deepEqual(playlist, [first]);
+});
+
+test("audio input stream errors are handled without becoming uncaught writable errors", async () => {
+  const source = new PassThrough();
+  const destination = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+  const pipelineError = new Promise((resolve) => {
+    pipeAudioInput(source, destination, resolve);
+  });
+
+  source.destroy(new Error("source disconnected"));
+
+  assert.match((await pipelineError).message, /source disconnected/);
+  assert.equal(destination.destroyed, true);
 });
 
 test("autocomplete returns before its deadline and tolerates expired interactions", async () => {

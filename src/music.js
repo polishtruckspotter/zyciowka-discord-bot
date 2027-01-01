@@ -1,6 +1,7 @@
 const { spawn, spawnSync } = require("node:child_process");
 const { readdirSync } = require("node:fs");
 const path = require("node:path");
+const { pipeline } = require("node:stream");
 const {
   joinVoiceChannel,
   createAudioPlayer,
@@ -276,6 +277,12 @@ function stopFfmpeg(ffmpeg) {
   ffmpeg.kill();
 }
 
+function pipeAudioInput(inputStream, ffmpegStdin, onError) {
+  pipeline(inputStream, ffmpegStdin, (error) => {
+    if (error) onError(error);
+  });
+}
+
 function advanceQueueTrack(tracks, track, completed = false) {
   if (tracks[0] !== track) return false;
   tracks.shift();
@@ -380,6 +387,11 @@ async function createFfmpegResource(queue, args, inputStream = null, track = nul
   const ffmpeg = spawn("ffmpeg", args, {
     stdio: [inputStream ? "pipe" : "ignore", "pipe", "pipe"],
   });
+  let earlyInputError = null;
+  const captureEarlyInputError = (error) => {
+    earlyInputError ??= error;
+  };
+  inputStream?.on("error", captureEarlyInputError);
   let stderr = "";
   ffmpeg.stderr.setEncoding("utf8");
   ffmpeg.stderr.on("data", (chunk) => {
@@ -403,14 +415,27 @@ async function createFfmpegResource(queue, args, inputStream = null, track = nul
     });
   } catch (error) {
     queue.lastError = error.message;
+    inputStream?.off("error", captureEarlyInputError);
     inputStream?.destroy();
-    ffmpeg.kill();
+    stopFfmpeg(ffmpeg);
     throw new Error(`Nie można uruchomić FFmpeg: ${error.message}`);
+  }
+  inputStream?.off("error", captureEarlyInputError);
+  if (earlyInputError) {
+    stopFfmpeg(ffmpeg);
+    inputStream.destroy();
+    throw new Error(`Audio source stream failed before FFmpeg started: ${earlyInputError.message}`);
   }
   queue.ffmpegProcess = ffmpeg;
   if (inputStream) {
-    inputStream.on("error", (error) => ffmpeg.stdin.destroy(error));
-    inputStream.pipe(ffmpeg.stdin);
+    pipeAudioInput(inputStream, ffmpeg.stdin, (error) => {
+      if (ffmpeg.intentionalStop) return;
+      queue.lastError = `Audio source stream failed: ${error.message}`;
+      console.error(`[music] ${queue.lastError}`);
+      if (queue.ffmpegProcess === ffmpeg) {
+        handlePlaybackFailure(queue.guild, queue, new Error(queue.lastError), track);
+      }
+    });
   }
   try {
     const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw, inlineVolume: true });
@@ -516,6 +541,9 @@ async function ensureConnection(interaction) {
 }
 
 function watchConnection(guild, queue, connection) {
+  connection.on("error", (error) => {
+    console.error(`[music] Błąd połączenia głosowego na serwerze ${guild.id}:`, error);
+  });
   connection.on(VoiceConnectionStatus.Disconnected, async () => {
     try {
       await Promise.race([
@@ -951,6 +979,7 @@ module.exports = {
   getLocalMusicTracks,
   getTrackUrl,
   respondToAutocomplete,
+  pipeAudioInput,
   handles,
   isSupportedNodeVersion,
   mergeCommands,
