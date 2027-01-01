@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const {
+  advanceQueueTrack,
   buildTrackSearchQuery,
   createAudioFilters,
   createTrackChoices,
@@ -53,6 +54,17 @@ test("loads supported local music files in a stable looping playlist", (t) => {
       { title: "second", loop: true },
     ],
   );
+});
+
+test("repeats completed local tracks but drops a failed track", () => {
+  const first = { title: "first", loop: true };
+  const second = { title: "second", loop: true };
+  const playlist = [first, second];
+
+  assert.equal(advanceQueueTrack(playlist, first, true), true);
+  assert.deepEqual(playlist, [second, first]);
+  assert.equal(advanceQueueTrack(playlist, second), true);
+  assert.deepEqual(playlist, [first]);
 });
 
 test("/play accepts autocomplete on its required song option", () => {

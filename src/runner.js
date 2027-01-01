@@ -23,14 +23,10 @@ function startBot() {
       process.exitCode = code ?? 0;
       return;
     }
-    if (code === 0 && !signal) {
-      console.info("Proces bota zakończył się poprawnie.");
-      return;
-    }
     if (Date.now() - startedAt >= 5 * 60 * 1000) restartAttempt = 0;
     const delay = Math.min(1000 * (2 ** restartAttempt), 5 * 60_000);
     restartAttempt += 1;
-    console.error(`Proces bota zakończył się (kod ${code ?? "brak"}, sygnał ${signal ?? "brak"}). Ponowne uruchomienie za ${Math.ceil(delay / 1000)} s.`);
+    console.error(`Proces bota zakończył się nieoczekiwanie (kod ${code ?? "brak"}, sygnał ${signal ?? "brak"}). Ponowne uruchomienie za ${Math.ceil(delay / 1000)} s.`);
     restartTimer = setTimeout(startBot, delay);
   });
 }

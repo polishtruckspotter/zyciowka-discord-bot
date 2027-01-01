@@ -58,6 +58,8 @@ function getQueue(guildId) {
       resource: null,
       ffmpegProcess: null,
       restarting: false,
+      advanceTimer: null,
+      guild: null,
       requestedByUserId: null,
       requestedChannelId: null,
       expectedChannelId: null,
@@ -220,6 +222,43 @@ function stopFfmpeg(ffmpeg) {
   ffmpeg.kill();
 }
 
+function advanceQueueTrack(tracks, track, completed = false) {
+  if (tracks[0] !== track) return false;
+  tracks.shift();
+  if (completed && track.loop) tracks.push(track);
+  return true;
+}
+
+function clearAdvanceTimer(queue) {
+  if (!queue.advanceTimer) return;
+  clearTimeout(queue.advanceTimer);
+  queue.advanceTimer = null;
+}
+
+function scheduleNextTrack(guild, queue, delayMs = 0) {
+  if (queue.advanceTimer || !queue.tracks.length) return;
+  queue.advanceTimer = setTimeout(() => {
+    queue.advanceTimer = null;
+    playCurrent(guild).catch((error) => {
+      console.error("[music] Nie udało się odtworzyć kolejnego utworu:", error.message);
+    });
+  }, delayMs);
+}
+
+function handlePlaybackFailure(guild, queue, error, failedTrack = queue.nowPlaying) {
+  queue.lastError = error.message;
+  console.error("[music] Błąd odtwarzania:", error.message);
+  if (failedTrack) advanceQueueTrack(queue.tracks, failedTrack);
+  queue.nowPlaying = null;
+  queue.resource = null;
+  queue.playing = false;
+  stopFfmpeg(queue.ffmpegProcess);
+  queue.restarting = true;
+  queue.player?.stop(true);
+  queue.restarting = false;
+  scheduleNextTrack(guild, queue, 1_000);
+}
+
 async function handleAutocomplete(interaction) {
   if (interaction.commandName !== "play") return;
   const focusedOption = interaction.options.getFocused(true);
@@ -280,29 +319,20 @@ function ensurePlayer(guild, queue) {
 
     queue.player.on(AudioPlayerStatus.Idle, () => {
       if (queue.restarting) return;
-      if (queue.nowPlaying && queue.tracks[0] === queue.nowPlaying) {
-        const finishedTrack = queue.tracks.shift();
-        if (finishedTrack.loop) queue.tracks.push(finishedTrack);
-      }
+      if (queue.nowPlaying) advanceQueueTrack(queue.tracks, queue.nowPlaying, true);
       queue.nowPlaying = null;
       queue.resource = null;
       queue.playing = false;
-      if (queue.tracks.length) {
-        playCurrent(guild).catch((error) => {
-          console.error("[music] Nie udało się odtworzyc kolejnego utworu:", error.message);
-        });
-      }
+      scheduleNextTrack(guild, queue);
     });
 
     queue.player.on("error", (error) => {
-      console.error("[music] Blad odtwarzacza:", error.message);
-      queue.lastError = error.message;
-      queue.player.stop(true);
+      handlePlaybackFailure(guild, queue, error);
     });
   }
 }
 
-async function createFfmpegResource(queue, args, inputStream = null) {
+async function createFfmpegResource(queue, args, inputStream = null, track = null) {
   const ffmpeg = spawn("ffmpeg", args, {
     stdio: [inputStream ? "pipe" : "ignore", "pipe", "pipe"],
   });
@@ -314,10 +344,9 @@ async function createFfmpegResource(queue, args, inputStream = null) {
   ffmpeg.once("close", (code) => {
     if (code !== 0 && !ffmpeg.intentionalStop) {
       queue.lastError = `FFmpeg exited with code ${code}: ${stderr.trim() || "no details"}`;
-      console.error("[music] Błąd FFmpeg:", queue.lastError);
       if (queue.ffmpegProcess === ffmpeg) {
         queue.ffmpegProcess = null;
-        if (queue.player?.state.status === AudioPlayerStatus.Playing) queue.player.stop(true);
+        handlePlaybackFailure(queue.guild, queue, new Error(queue.lastError), track);
       }
     } else if (queue.ffmpegProcess === ffmpeg) {
       queue.ffmpegProcess = null;
@@ -359,7 +388,7 @@ async function createTrackResource(queue, track, seekSeconds = 0) {
     args.push("-re", "-i", track.filePath, "-vn");
     if (filters.length) args.push("-af", filters.join(","));
     args.push("-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1");
-    return createFfmpegResource(queue, args);
+    return createFfmpegResource(queue, args, null, track);
   }
 
   const { client, Quality } = await getYoutubeApi();
@@ -379,14 +408,16 @@ async function createTrackResource(queue, track, seekSeconds = 0) {
   const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vn"];
   if (filters.length) args.push("-af", filters.join(","));
   args.push("-f", "s16le", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", "pipe:1");
-  return createFfmpegResource(queue, args, stream);
+  return createFfmpegResource(queue, args, stream, track);
 }
 
 async function playCurrent(guild, seekSeconds = 0) {
   const queue = getQueue(guild.id);
+  clearAdvanceTimer(queue);
   if (!queue.connection || queue.playing || !queue.tracks.length) return;
 
   const track = queue.tracks[0];
+  queue.guild = guild;
   queue.playing = true;
   try {
     const resource = await createTrackResource(queue, track, seekSeconds);
@@ -401,7 +432,8 @@ async function playCurrent(guild, seekSeconds = 0) {
     queue.playing = true;
   } catch (error) {
     queue.playing = false;
-    if (queue.tracks[0] === track) queue.tracks.shift();
+    advanceQueueTrack(queue.tracks, track);
+    scheduleNextTrack(guild, queue, 1_000);
     throw error;
   }
 }
@@ -617,6 +649,7 @@ async function handleSkip(interaction) {
 async function handleStop(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const queue = getQueue(interaction.guildId);
+  clearAdvanceTimer(queue);
   queue.tracks = [];
   queue.nowPlaying = null;
   stopFfmpeg(queue.ffmpegProcess);
@@ -666,6 +699,7 @@ async function handleLeave(interaction) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const connection = getVoiceConnection(interaction.guildId);
   const queue = getQueue(interaction.guildId);
+  clearAdvanceTimer(queue);
   queue.tracks = [];
   queue.nowPlaying = null;
   stopFfmpeg(queue.ffmpegProcess);
@@ -868,6 +902,7 @@ async function start(guild) {
 
 module.exports = {
   buildTrackSearchQuery,
+  advanceQueueTrack,
   createAudioFilters,
   getLocalMusicTracks,
   getTrackUrl,

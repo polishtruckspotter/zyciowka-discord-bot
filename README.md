@@ -61,7 +61,7 @@ npm run pm2:restart
 npm run pm2:stop
 ```
 
-PM2 uruchamia bezpośrednio `src/index.js`. Używaj PM2 albo `npm start` jako nadzorcy procesu, nie obu naraz. `npm start` nadal działa samodzielnie. Na Wispbyte pozostaw `npm start` jako Startup Command, ponieważ hosting sam zarządza procesem.
+PM2 uruchamia bezpośrednio `src/index.js`. Używaj PM2 albo `npm start` jako nadzorcy procesu, nie obu naraz. `npm start` uruchamia nadzorcę `src/runner.js`, który wznawia bot po nieoczekiwanym zakończeniu. Na Wispbyte ustaw Startup Command na `npm start`; jeśli szablon wymaga zmiennej `JS_FILE`, ustaw ją na `src/runner.js`, nie `src/index.js`.
 
 ## Wdrożenie na Wispbyte
 
