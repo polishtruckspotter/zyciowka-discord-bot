@@ -1,5 +1,5 @@
 const { spawn, spawnSync } = require("node:child_process");
-const { readdirSync } = require("node:fs");
+const { createReadStream, readdirSync } = require("node:fs");
 const path = require("node:path");
 const { pipeline } = require("node:stream");
 const {
@@ -141,9 +141,18 @@ function buildTrackSearchQuery(title, artist = "") {
 }
 
 function getLocalMusicTracks(directory = localMusicDirectory) {
-  return readdirSync(directory, { withFileTypes: true })
+  const files = readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && audioExtensions.has(path.extname(entry.name).toLowerCase()))
-    .sort((left, right) => left.name.localeCompare(right.name))
+    .sort((left, right) => left.name.localeCompare(right.name));
+  const preEncodedStems = new Set(
+    files
+      .filter((entry) => path.extname(entry.name).toLowerCase() === ".opus")
+      .map((entry) => path.parse(entry.name).name.toLocaleLowerCase()),
+  );
+
+  return files
+    .filter((entry) => path.extname(entry.name).toLowerCase() === ".opus"
+      || !preEncodedStems.has(path.parse(entry.name).name.toLocaleLowerCase()))
     .map((entry) => ({
       title: path.parse(entry.name).name,
       filePath: path.join(directory, entry.name),
@@ -281,6 +290,13 @@ function pipeAudioInput(inputStream, ffmpegStdin, onError) {
   pipeline(inputStream, ffmpegStdin, (error) => {
     if (error) onError(error);
   });
+}
+
+function canPlayOpusWithoutTranscoding(probeType, queue, filters, seekSeconds) {
+  return (probeType === StreamType.OggOpus || probeType === StreamType.WebmOpus)
+    && filters.length === 0
+    && queue.volume === 1
+    && seekSeconds === 0;
 }
 
 function advanceQueueTrack(tracks, track, completed = false) {
@@ -452,6 +468,19 @@ async function createFfmpegResource(queue, args, inputStream = null, track = nul
 async function createTrackResource(queue, track, seekSeconds = 0) {
   const filters = createAudioFilters(queue);
   if (track.filePath) {
+    if (
+      filters.length === 0 &&
+      queue.volume === 1 &&
+      seekSeconds === 0 &&
+      [".ogg", ".opus", ".webm"].includes(path.extname(track.filePath).toLowerCase())
+    ) {
+      const probe = await demuxProbe(createReadStream(track.filePath));
+      if (canPlayOpusWithoutTranscoding(probe.type, queue, filters, seekSeconds)) {
+        console.info(`[music] Odtwarzam ${track.title} bez ponownego kodowania Opus.`);
+        return createAudioResource(probe.stream, { inputType: probe.type });
+      }
+      probe.stream.destroy();
+    }
     const args = ["-hide_banner", "-loglevel", "error"];
     if (seekSeconds > 0) args.push("-ss", String(seekSeconds));
     args.push("-re", "-i", track.filePath, "-vn");
@@ -980,6 +1009,7 @@ module.exports = {
   getTrackUrl,
   respondToAutocomplete,
   pipeAudioInput,
+  canPlayOpusWithoutTranscoding,
   handles,
   isSupportedNodeVersion,
   mergeCommands,

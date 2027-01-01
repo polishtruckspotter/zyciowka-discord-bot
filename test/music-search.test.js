@@ -7,6 +7,7 @@ const test = require("node:test");
 const {
   advanceQueueTrack,
   buildTrackSearchQuery,
+  canPlayOpusWithoutTranscoding,
   createAudioFilters,
   createTrackChoices,
   getLocalMusicTracks,
@@ -46,15 +47,20 @@ test("loads supported local music files in a stable looping playlist", (t) => {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(path.join(directory, "second.mp3"), "");
   writeFileSync(path.join(directory, "first.wav"), "");
+  writeFileSync(path.join(directory, "first.opus"), "");
   writeFileSync(path.join(directory, "ignore.txt"), "");
   mkdirSync(path.join(directory, "nested"));
   writeFileSync(path.join(directory, "nested", "nested.mp3"), "");
 
   assert.deepEqual(
-    getLocalMusicTracks(directory).map(({ title, loop }) => ({ title, loop })),
+    getLocalMusicTracks(directory).map(({ title, loop, filePath }) => ({
+      title,
+      loop,
+      extension: path.extname(filePath),
+    })),
     [
-      { title: "first", loop: true },
-      { title: "second", loop: true },
+      { title: "first", loop: true, extension: ".opus" },
+      { title: "second", loop: true, extension: ".mp3" },
     ],
   );
 });
@@ -81,6 +87,17 @@ test("audio input stream errors are handled without becoming uncaught writable e
 
   assert.match((await pipelineError).message, /source disconnected/);
   assert.equal(destination.destroyed, true);
+});
+
+test("pre-encoded Opus tracks bypass transcoding only with default playback settings", () => {
+  const queue = { volume: 1 };
+
+  assert.equal(canPlayOpusWithoutTranscoding("ogg/opus", queue, [], 0), true);
+  assert.equal(canPlayOpusWithoutTranscoding("webm/opus", queue, [], 0), true);
+  assert.equal(canPlayOpusWithoutTranscoding("ogg/opus", { volume: 0.8 }, [], 0), false);
+  assert.equal(canPlayOpusWithoutTranscoding("ogg/opus", queue, ["bass=g=3"], 0), false);
+  assert.equal(canPlayOpusWithoutTranscoding("ogg/opus", queue, [], 10), false);
+  assert.equal(canPlayOpusWithoutTranscoding("arbitrary", queue, [], 0), false);
 });
 
 test("autocomplete returns before its deadline and tolerates expired interactions", async () => {
